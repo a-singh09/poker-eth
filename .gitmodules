@@ -1,0 +1,3 @@
+[submodule "Poker/contracts/lib/forge-std"]
+	path = Poker/contracts/lib/forge-std
+	url = https://github.com/foundry-rs/forge-std
