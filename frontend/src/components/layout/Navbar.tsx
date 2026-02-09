@@ -1,6 +1,5 @@
 import { ArrowLeft } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { WalletButton } from "../WalletButton";
 
 interface NavbarProps {
   showBackButton?: boolean;
@@ -17,11 +16,10 @@ export function Navbar({
     <nav className="fixed top-0 left-0 right-0 z-50 bg-[#0a0a0a]/90 backdrop-blur-md border-b border-yellow-600/20 shadow-[0_4px_30px_rgba(0,0,0,0.5)]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-20">
-          {/* App Name */}
           <div className="flex items-center gap-3">
-              <div className=" w-28 h-6 flex items-center">
-                <img src="/logo.png"/>
-              </div>
+            <div className="w-28 h-6 flex items-center">
+              <img src="/logo.png" />
+            </div>
             <h1
               className="text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-yellow-200 via-yellow-500 to-yellow-700 tracking-wider font-display"
               style={{ textShadow: "0 2px 10px rgba(234, 179, 8, 0.2)" }}
@@ -30,9 +28,7 @@ export function Navbar({
             </h1>
           </div>
 
-          {/* Right Section: Back Button & Wallet */}
           <div className="flex items-center gap-4">
-            <WalletButton />
             {showBackButton && (
               <button
                 onClick={() => navigate(backTo)}

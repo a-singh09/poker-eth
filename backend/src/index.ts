@@ -4,6 +4,7 @@ import { createServer } from 'http';
 import { Server } from 'socket.io';
 import cors from 'cors';
 import { gameRoutes } from './routes/gameRoutes';
+import { baseTemplateRoutes } from './routes/baseTemplateRoutes';
 import { setupWebSocket } from './websocket';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types';
 
@@ -23,6 +24,7 @@ app.use(express.json());
 
 // Routes
 app.use('/api', gameRoutes);
+app.use('/api', baseTemplateRoutes);
 
 // Health check
 app.get('/health', (_, res) => {

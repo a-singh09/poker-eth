@@ -1,16 +1,13 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { useWallet } from "@solana/wallet-adapter-react";
 import { useGameStore } from "../stores/gameStore";
 import { api } from "../services/api";
 import { ArrowLeft, Users, RefreshCw, Loader2 } from "lucide-react";
 import type { GameListItem } from "../../../shared/types";
-import { WalletButton } from "../components/WalletButton";
 import { Navbar } from "../components/layout/Navbar";
 
 export function ActiveGames() {
   const navigate = useNavigate();
-  const { publicKey } = useWallet();
   const { playerId, playerName, connect, joinGame } = useGameStore();
   const [games, setGames] = useState<GameListItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -43,11 +40,7 @@ export function ActiveGames() {
     setJoining(gameId);
 
     try {
-      // Connect wallet and websocket
       connect();
-
-      // Join the game room (websocket)
-      // The blockchain transaction will happen in the Lobby component
       setTimeout(() => {
         joinGame(gameId);
         navigate(`/lobby/${gameId}`);

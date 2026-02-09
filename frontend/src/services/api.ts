@@ -1,7 +1,7 @@
 import type { CreateGameRequest, CreateGameResponse, GameListItem, GameSettings } from '../../../shared/types';
 
-const API_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:3001';
-const API_BASE = `https://${API_URL}/api`;
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const API_BASE = `${API_URL}/api`;
 
 export const api = {
   async createGame(data: CreateGameRequest): Promise<CreateGameResponse> {
@@ -24,14 +24,5 @@ export const api = {
     const response = await fetch(`${API_BASE}/games/${gameId}`);
     if (!response.ok) throw new Error('Failed to fetch game');
     return response.json();
-  },
-
-  async attachTable(gameId: string, tablePDA: string): Promise<void> {
-    const response = await fetch(`${API_BASE}/games/${gameId}/table`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tablePDA }),
-    });
-    if (!response.ok) throw new Error('Failed to attach table');
   },
 };

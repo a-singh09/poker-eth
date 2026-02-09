@@ -34,9 +34,12 @@ export interface Player {
   isConnected: boolean;
   seatIndex: number;
 
-  // Solana blockchain fields
-  walletAddress?: string; // Player's Solana wallet public key (base58)
-  playerSeatAddress?: string; // PlayerSeat PDA for this player (base58)
+  // Blockchain fields (Base/EVM-first)
+  walletAddress?: string; // Generic wallet address
+  seatAddress?: string; // Generic on-chain seat identifier/address
+  evmAddress?: string; // EVM wallet address (0x...)
+  // Compatibility aliases (to be removed after migration)
+  playerSeatAddress?: string;
 }
 
 // Game Settings
@@ -92,11 +95,16 @@ export interface GameState {
   settings: GameSettings;
   players: Player[];
 
-  // Blockchain fields
-  tablePDA?: string; // Legacy field, keep for compatibility
-  tableId?: string; // Legacy field, keep for compatibility
-  onchainGameId?: string; // Unique on-chain game id used for PDA derivation
-  gameAddress?: string; // PokerGame PDA for this game (base58)
+  chain?: "solana" | "base";
+
+  // Blockchain fields (Base/EVM-first)
+  onchainGameId?: string; // Unique on-chain game id/reference
+  gameAddress?: string; // Generic on-chain game contract/account address
+  roomId?: string; // Base room identifier (bytes32 hex)
+  pokerGameAddress?: string; // Base PokerGame contract address
+  // Compatibility aliases (to be removed after migration)
+  tablePDA?: string;
+  tableId?: string;
 
   // Active game state
   deck: Card[];
@@ -149,6 +157,7 @@ export interface ClientToServerEvents {
       id: string;
       name: string;
       walletAddress?: string;
+      seatAddress?: string;
       playerSeatAddress?: string;
     };
   }) => void;
@@ -210,6 +219,11 @@ export interface ServerToClientEvents {
 export interface CreateGameResponse {
   gameId: string;
   inviteCode: string;
+  chain?: "solana" | "base";
+  backendAddress?: string;
+  roomId?: string;
+  pokerGameAddress?: string;
+  // Compatibility aliases (to be removed after migration)
   tablePDA?: string;
   tableId?: string;
   backendPublicKey?: string;
@@ -220,11 +234,15 @@ export interface CreateGameRequest {
   hostName: string;
   name: string;
   settings: GameSettings;
+  chain?: "solana" | "base";
   hostWalletAddress?: string;
+  hostSeatAddress?: string;
+  roomId?: string;
+  gameAddress?: string;
+  // Compatibility aliases (to be removed after migration)
   hostPlayerSeatAddress?: string;
   tablePDA?: string;
   tableId?: string;
-  gameAddress?: string;
 }
 
 export interface JoinGameRequest {

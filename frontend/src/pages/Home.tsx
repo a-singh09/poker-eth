@@ -2,8 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useGameStore } from "../stores/gameStore";
 import { Spade, Users, Plus } from "lucide-react";
-import { WalletButton } from "../components/WalletButton";
-import { Navbar } from '../components/layout/Navbar';
+import { Navbar } from "../components/layout/Navbar";
 
 export function Home() {
   const navigate = useNavigate();
@@ -45,9 +44,6 @@ export function Home() {
     <>
       <Navbar />
       <div className="min-h-screen flex flex-col items-center justify-center p-4 pt-24 bg-[url('/bg.png')] bg-cover bg-center overflow-y-auto relative">
-      <div className="absolute top-4 right-4">
-        <WalletButton />
-      </div>
         <div className="absolute inset-0 bg-black/40 bg-gradient-to-br from-black/80 via-transparent to-black/80"></div>
 
         <div className="relative z-10 w-full max-w-xl">
@@ -58,12 +54,18 @@ export function Home() {
                   <Spade className="w-10 h-10 text-yellow-500 drop-shadow-[0_0_10px_rgba(234,179,8,0.8)]" />
                 </div>
               </div>
-              <h1 className="text-6xl font-black text-transparent bg-clip-text bg-gradient-to-b from-yellow-100 via-yellow-400 to-yellow-700 tracking-tight drop-shadow-2xl"
-                style={{ textShadow: '0 4px 20px rgba(0,0,0,0.5)' }}>
-                TEXAS<br />HOLD'EM
+              <h1
+                className="text-6xl font-black text-transparent bg-clip-text bg-gradient-to-b from-yellow-100 via-yellow-400 to-yellow-700 tracking-tight drop-shadow-2xl"
+                style={{ textShadow: "0 4px 20px rgba(0,0,0,0.5)" }}
+              >
+                TEXAS
+                <br />
+                HOLD'EM
               </h1>
             </div>
-            <p className="text-yellow-200/60 uppercase tracking-[0.3em] text-sm font-semibold">Premium Multiplayer Experience</p>
+            <p className="text-yellow-200/60 uppercase tracking-[0.3em] text-sm font-semibold">
+              Premium Multiplayer Experience
+            </p>
           </div>
 
           <div className="backdrop-blur-xl bg-black/40 border border-yellow-500/20 rounded-3xl p-8 shadow-[0_0_50px_rgba(0,0,0,0.5)] relative overflow-hidden group">
@@ -71,14 +73,16 @@ export function Home() {
 
             {showNameInput ? (
               <div className="space-y-6">
-                <h2 className="text-2xl font-bold text-yellow-100 text-center mb-8 uppercase tracking-wide">Enter Your Alias</h2>
+                <h2 className="text-2xl font-bold text-yellow-100 text-center mb-8 uppercase tracking-wide">
+                  Enter Your Alias
+                </h2>
                 <div className="relative group/input">
                   <div className="absolute -inset-0.5 bg-gradient-to-r from-yellow-600 to-yellow-300 rounded-lg blur opacity-30 group-hover/input:opacity-70 transition duration-500"></div>
                   <input
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleSetName()}
+                    onKeyDown={(e) => e.key === "Enter" && handleSetName()}
                     placeholder="PLAYER NAME"
                     className="relative w-full px-6 py-4 bg-[#0a0a0a] border border-yellow-500/20 rounded-lg text-yellow-100 placeholder-yellow-500/20 focus:outline-none focus:border-yellow-500/50 text-center text-lg font-bold tracking-wider transition-all"
                     autoFocus
@@ -95,8 +99,12 @@ export function Home() {
             ) : (
               <div className="flex flex-col gap-5">
                 <div className="text-center mb-6">
-                  <p className="text-yellow-500/60 text-sm uppercase tracking-wider mb-2">Logged in as</p>
-                  <p className="text-2xl font-bold text-yellow-100 drop-shadow-md">{playerName}</p>
+                  <p className="text-yellow-500/60 text-sm uppercase tracking-wider mb-2">
+                    Logged in as
+                  </p>
+                  <p className="text-2xl font-bold text-yellow-100 drop-shadow-md">
+                    {playerName}
+                  </p>
                 </div>
 
                 <button
@@ -108,7 +116,9 @@ export function Home() {
                     <div className="bg-green-500/20 p-2 rounded-full ring-1 ring-green-500/40 group-hover:ring-green-400 transition-all">
                       <Plus className="w-5 h-5 text-green-400" />
                     </div>
-                    <span className="text-green-100 font-bold tracking-wider text-lg">CREATE TABLE</span>
+                    <span className="text-green-100 font-bold tracking-wider text-lg">
+                      CREATE TABLE
+                    </span>
                   </div>
                 </button>
 
@@ -121,7 +131,9 @@ export function Home() {
                     <div className="bg-blue-500/20 p-2 rounded-full ring-1 ring-blue-500/40 group-hover:ring-blue-400 transition-all">
                       <Users className="w-5 h-5 text-blue-400" />
                     </div>
-                    <span className="text-blue-100 font-bold tracking-wider text-lg">JOIN ACTION</span>
+                    <span className="text-blue-100 font-bold tracking-wider text-lg">
+                      JOIN ACTION
+                    </span>
                   </div>
                 </button>
 

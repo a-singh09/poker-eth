@@ -24,9 +24,7 @@ class GameServiceClass {
     name: string,
     settings: GameSettings,
     hostWalletAddress?: string,
-    hostPlayerSeatAddress?: string,
-    tablePDA?: string,
-    tableId?: string,
+    hostSeatAddress?: string,
     gameAddress?: string,
   ): { gameId: string; inviteCode: string } {
     const gameId = uuidv4();
@@ -44,7 +42,8 @@ class GameServiceClass {
       isConnected: true,
       seatIndex: 0,
       walletAddress: hostWalletAddress,
-      playerSeatAddress: hostPlayerSeatAddress,
+      seatAddress: hostSeatAddress,
+      playerSeatAddress: hostSeatAddress,
     };
 
     const gameState: GameState = {
@@ -54,8 +53,6 @@ class GameServiceClass {
       status: "waiting",
       settings,
       players: [host],
-      tablePDA,
-      tableId,
       gameAddress,
       deck: [],
       communityCards: [],
@@ -99,13 +96,6 @@ class GameServiceClass {
     return true;
   }
 
-  setTablePDA(gameId: string, tablePDA: string): boolean {
-    const game = this.games.get(gameId);
-    if (!game) return false;
-    game.tablePDA = tablePDA;
-    return true;
-  }
-
   getActiveGames(): GameListItem[] {
     const activeGames: GameListItem[] = [];
 
@@ -131,7 +121,7 @@ class GameServiceClass {
     playerId: string,
     playerName: string,
     walletAddress?: string,
-    playerSeatAddress?: string,
+    seatAddress?: string,
   ): { success: boolean; error?: string; game?: GameState } {
     const game = this.games.get(gameId);
 
@@ -149,8 +139,9 @@ class GameServiceClass {
       if (walletAddress) {
         existingPlayer.walletAddress = walletAddress;
       }
-      if (playerSeatAddress) {
-        existingPlayer.playerSeatAddress = playerSeatAddress;
+      if (seatAddress) {
+        existingPlayer.seatAddress = seatAddress;
+        existingPlayer.playerSeatAddress = seatAddress;
       }
       existingPlayer.isConnected = true;
       return { success: true, game };
@@ -174,7 +165,8 @@ class GameServiceClass {
       isConnected: true,
       seatIndex,
       walletAddress,
-      playerSeatAddress,
+      seatAddress,
+      playerSeatAddress: seatAddress,
     };
 
     game.players.push(player);
@@ -250,15 +242,6 @@ class GameServiceClass {
     if (game.players.length < 2) {
       return { success: false, error: "MIN_PLAYERS_NOT_MET" };
     }
-
-    if (!game.tablePDA) {
-      return { success: false, error: "TABLE_NOT_READY" };
-    }
-
-    if (!game.tableId) {
-      return { success: false, error: "TABLE_ID_MISSING" };
-    }
-
     return { success: true, game };
   }
 

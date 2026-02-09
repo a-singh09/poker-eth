@@ -14,9 +14,9 @@ interface PlayerSeatProps {
   isSmallBlind: boolean;
   isBigBlind: boolean;
   showCards: boolean;
-  playerSeatAddress?: string; // Solana PDA for this player's seat
-  tableAddress?: string; // Solana PDA for the poker table
-  gameAddress?: string; // Solana PDA for the poker game
+  playerSeatAddress?: string; // Player on-chain seat identifier
+  tableAddress?: string; // On-chain room/table identifier
+  gameAddress?: string; // On-chain game identifier
   gameId?: bigint; // Game ID for revealHand calls
   timeRemaining?: number;
   turnTime?: number;

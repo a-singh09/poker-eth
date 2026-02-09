@@ -2,7 +2,6 @@
   "compilerOptions": {
     "target": "ES2020",
     "module": "commonjs",
-    // "moduleResolution": "node16",
     "lib": ["ES2020"],
     "outDir": "./dist",
     "rootDir": "..",
@@ -21,5 +20,11 @@
     }
   },
   "include": ["src/**/*", "../shared/**/*"],
-  "exclude": ["node_modules", "dist"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/services/PokerChainService.ts",
+    "src/services/OnchainActions.ts",
+    "src/services/Logic.ts"
+  ]
 }

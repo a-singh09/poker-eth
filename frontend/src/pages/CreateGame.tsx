@@ -1,25 +1,14 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useWallet } from "@solana/wallet-adapter-react";
 import { useGameStore } from "../stores/gameStore";
 import { api } from "../services/api";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import type { GameSettings } from "../../../shared/types";
-import { useSolanaPoker } from "../hooks/useSolanaPoker";
-import { WalletButton } from "../components/WalletButton";
 import { Navbar } from "../components/layout/Navbar";
 
 export function CreateGame() {
   const navigate = useNavigate();
-  const { publicKey } = useWallet();
   const { playerId, playerName, connect, joinGame } = useGameStore();
-  const {
-    createTable,
-    joinTable,
-    isConnected,
-    walletAddress,
-    getPlayerSeatPDA,
-  } = useSolanaPoker();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -38,87 +27,21 @@ export function CreateGame() {
       return;
     }
 
-    if (!isConnected) {
-      setError("Please connect your wallet first");
-      return;
-    }
-
     setLoading(true);
     setError("");
 
     try {
-      // Create room on backend first
       const result = await api.createGame({
         hostId: playerId,
         hostName: playerName,
         name: gameName,
         settings,
-        hostWalletAddress: walletAddress!,
+        chain: "base",
       });
 
-      if (!result.tableId || !result.backendPublicKey) {
-        throw new Error("Backend did not return table info");
-      }
-
-      const tableId = BigInt(result.tableId);
-      const { PublicKey } = await import("@solana/web3.js");
-      const backendAccount = new PublicKey(result.backendPublicKey);
-
-      // Convert chip amounts to lamports (1 chip = 1000000 lamports for this example)
-      const lamportsPerChip = BigInt(1000000);
-      const buyInMin = BigInt(settings.startingChips) * lamportsPerChip;
-      const buyInMax = buyInMin * BigInt(2);
-      const smallBlind = BigInt(settings.smallBlind) * lamportsPerChip;
-
-      // Create table on blockchain with backend authority
-      const { signature, tablePDA } = await createTable(
-        tableId,
-        settings.maxPlayers,
-        buyInMin,
-        buyInMax,
-        smallBlind,
-        backendAccount,
-      );
-
-      console.log("✅ Table created on blockchain:", { signature, tablePDA });
-
-      // Attach table PDA to backend room
-      await api.attachTable(result.gameId, tablePDA);
-
-      // Host joins their own table
-      console.log("🎲 Host joining table...");
-      const joinSignature = await joinTable(tablePDA, buyInMin);
-      console.log("✅ Host joined table:", joinSignature);
-
-      // Derive and store player seat PDA for host
-      const tablePubkey = new PublicKey(tablePDA);
-      const playerPubkey = new PublicKey(walletAddress!);
-      const playerSeatPDA = await getPlayerSeatPDA(tablePubkey, playerPubkey);
-      console.log("📍 Host Player Seat PDA:", playerSeatPDA.toBase58());
-
-      // Store playerSeatAddress in localStorage for this game
-      localStorage.setItem(
-        `playerSeat_${result.gameId}_${playerId}`,
-        playerSeatPDA.toBase58(),
-      );
-      localStorage.setItem(
-        `wallet_${result.gameId}_${playerId}`,
-        walletAddress!,
-      );
-
       connect();
-
       setTimeout(() => {
-        if (!publicKey) {
-          console.error("❌ Wallet not connected after creating game");
-          setError("Wallet disconnected. Please reconnect and try again.");
-          return;
-        }
-        console.log(
-          "✅ Joining created game with wallet:",
-          publicKey.toBase58(),
-        );
-        joinGame(result.gameId, publicKey.toBase58(), playerSeatPDA.toBase58());
+        joinGame(result.gameId);
         navigate(`/lobby/${result.gameId}`);
       }, 100);
     } catch (err: any) {
@@ -158,7 +81,6 @@ export function CreateGame() {
           </div>
 
           <div className="bg-[#0a0a0a]/80 backdrop-blur-xl border border-yellow-500/20 rounded-3xl p-5 shadow-[0_0_50px_rgba(0,0,0,0.6)] relative overflow-hidden flex flex-col gap-4">
-            {/* Decorative shine */}
             <div className="absolute top-0 right-0 -mr-20 -mt-20 w-64 h-64 bg-yellow-500/10 blur-[80px] rounded-full point-events-none"></div>
 
             <div className="flex flex-col gap-6 relative z-10">
@@ -191,7 +113,7 @@ export function CreateGame() {
                       }
                       className="w-full px-4 py-3 bg-black/40 border border-yellow-500/20 rounded-xl text-yellow-100 focus:outline-none focus:border-yellow-500/60 focus:ring-1 focus:ring-yellow-500/60 transition-all appearance-none cursor-pointer"
                     >
-                      {[2, 3, 4, 5, 6, 7, 8].map((n) => (
+                      {[2, 3, 4, 5].map((n) => (
                         <option key={n} value={n} className="bg-gray-900">
                           {n} Players
                         </option>
@@ -312,7 +234,7 @@ export function CreateGame() {
 
             <button
               onClick={handleCreate}
-              disabled={loading || !gameName.trim() || !isConnected}
+              disabled={loading || !gameName.trim()}
               className="w-full py-4 bg-gradient-to-r from-yellow-600 to-yellow-400 hover:from-yellow-500 hover:to-yellow-300 disabled:from-gray-800 disabled:to-gray-700 disabled:cursor-not-allowed text-black font-black text-base uppercase tracking-widest rounded-xl transition-all transform hover:translate-y-[-2px] active:translate-y-[0px] shadow-[0_4px_20px_rgba(234,179,8,0.3)] disabled:shadow-none flex items-center justify-center gap-3 mt-2"
             >
               {loading ? (

@@ -13,8 +13,8 @@ interface PokerTableProps {
   gameState: GameState;
   currentPlayerId: string;
   currentTurnPlayerId: string | null;
-  gameAddress?: string; // Solana PDA for the poker game
-  tableAddress?: string; // Solana PDA for the poker table
+  gameAddress?: string; // On-chain game identifier
+  tableAddress?: string; // On-chain room/table identifier
   gameId?: bigint; // Game ID for revealHand calls
   validActions: ActionType[];
   timeRemaining: number;
