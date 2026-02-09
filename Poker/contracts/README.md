@@ -48,7 +48,9 @@ $ anvil
 ### Deploy
 
 ```shell
-$ forge script script/Counter.s.sol:CounterScript --rpc-url <your_rpc_url> --private-key <your_private_key>
+# .env expected: PRIVATE_KEY, BASE_SEPOLIA_RPC_URL
+# Optional: TREASURY, BACKEND (default to deployer address)
+$ forge script script/DeployPoker.s.sol:DeployPokerScript --rpc-url $BASE_SEPOLIA_RPC_URL --broadcast
 ```
 
 ### Cast
