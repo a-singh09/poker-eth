@@ -90,6 +90,40 @@ export interface ApproveTokenArgs {
   amount: bigint;
 }
 
+export interface IncoEncryptContext {
+  roomId?: Hex;
+  slot?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface IncoEncryptProvider {
+  encryptU256(value: bigint, context?: IncoEncryptContext): Promise<Hex>;
+  encryptManyU256?(values: bigint[], context?: IncoEncryptContext): Promise<Hex[]>;
+  decryptHandle?(handle: string, requester: Address): Promise<bigint>;
+  decryptHandles?(handles: string[], requester: Address): Promise<bigint[]>;
+  estimateFeeWei?(): Promise<bigint>;
+}
+
+export interface IncoHttpProviderConfig {
+  baseUrl: string;
+  apiKey?: string;
+  encryptPath?: string;
+  decryptPath?: string;
+}
+
+export interface ProcessAllCardsFromValuesArgs {
+  roomId: Hex;
+  values: Array<number | bigint>;
+  feeWei?: bigint;
+}
+
+export interface ProcessCardsBatchFromValuesArgs {
+  roomId: Hex;
+  batchIndex: number;
+  values: Array<number | bigint>;
+  feeWei?: bigint;
+}
+
 export class BaseChainServiceError extends Error {
   readonly code: string;
   readonly details?: unknown;
@@ -163,6 +197,150 @@ const erc20Abi = [
   "function approve(address spender, uint256 amount) external returns (bool)",
   "function allowance(address owner, address spender) external view returns (uint256)",
 ] as const;
+
+function normalizeCardValue(value: number | bigint): bigint {
+  const n = typeof value === "bigint" ? value : BigInt(value);
+  if (n < 0n || n > ((1n << 256n) - 1n)) {
+    throw new BaseChainServiceError("INVALID_CARD_VALUE", "Card value out of uint256 range", {
+      value: String(value),
+    });
+  }
+  return n;
+}
+
+function parseHexFromResponse(raw: unknown): Hex {
+  const candidate = (raw as any)?.ciphertext ?? (raw as any)?.cipher ?? (raw as any)?.result;
+  if (typeof candidate !== "string") {
+    throw new BaseChainServiceError(
+      "INCO_PROVIDER_INVALID_RESPONSE",
+      "Inco provider response missing ciphertext",
+      raw,
+    );
+  }
+  return normalizeHex(candidate, "ciphertext");
+}
+
+function parseBigIntFromResponse(raw: unknown): bigint {
+  const candidate =
+    (raw as any)?.value ??
+    (raw as any)?.plaintext ??
+    (raw as any)?.result?.value ??
+    (raw as any)?.result;
+  try {
+    return BigInt(candidate);
+  } catch {
+    throw new BaseChainServiceError(
+      "INCO_PROVIDER_INVALID_RESPONSE",
+      "Inco provider response missing decrypt value",
+      raw,
+    );
+  }
+}
+
+class HttpIncoProvider implements IncoEncryptProvider {
+  private readonly baseUrl: string;
+  private readonly apiKey?: string;
+  private readonly encryptPath: string;
+  private readonly decryptPath: string;
+
+  constructor(config: IncoHttpProviderConfig) {
+    this.baseUrl = config.baseUrl.replace(/\/+$/, "");
+    this.apiKey = config.apiKey;
+    this.encryptPath = config.encryptPath || "/encrypt";
+    this.decryptPath = config.decryptPath || "/decrypt";
+  }
+
+  private headers() {
+    const h: Record<string, string> = { "content-type": "application/json" };
+    if (this.apiKey) h.authorization = `Bearer ${this.apiKey}`;
+    return h;
+  }
+
+  async encryptU256(value: bigint, context?: IncoEncryptContext): Promise<Hex> {
+    const response = await fetch(`${this.baseUrl}${this.encryptPath}`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({
+        value: value.toString(),
+        roomId: context?.roomId,
+        slot: context?.slot,
+        metadata: context?.metadata,
+      }),
+    });
+    if (!response.ok) {
+      throw new BaseChainServiceError(
+        "INCO_ENCRYPT_FAILED",
+        `Inco encrypt request failed with ${response.status}`,
+      );
+    }
+    return parseHexFromResponse(await response.json());
+  }
+
+  async encryptManyU256(values: bigint[], context?: IncoEncryptContext): Promise<Hex[]> {
+    const out: Hex[] = [];
+    for (let i = 0; i < values.length; i++) {
+      out.push(await this.encryptU256(values[i], { ...context, slot: i }));
+    }
+    return out;
+  }
+
+  async decryptHandle(handle: string, requester: Address): Promise<bigint> {
+    const response = await fetch(`${this.baseUrl}${this.decryptPath}`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ handle, requester }),
+    });
+    if (!response.ok) {
+      throw new BaseChainServiceError(
+        "INCO_DECRYPT_FAILED",
+        `Inco decrypt request failed with ${response.status}`,
+      );
+    }
+    return parseBigIntFromResponse(await response.json());
+  }
+
+  async decryptHandles(handles: string[], requester: Address): Promise<bigint[]> {
+    const out: bigint[] = [];
+    for (const handle of handles) {
+      out.push(await this.decryptHandle(handle, requester));
+    }
+    return out;
+  }
+}
+
+let incoProvider: IncoEncryptProvider | null = null;
+
+function buildIncoProviderFromEnv(): IncoEncryptProvider | null {
+  const baseUrl = env("INCO_HTTP_BASE_URL");
+  if (!baseUrl) return null;
+  return new HttpIncoProvider({
+    baseUrl,
+    apiKey: env("INCO_HTTP_API_KEY") || undefined,
+    encryptPath: env("INCO_HTTP_ENCRYPT_PATH") || undefined,
+    decryptPath: env("INCO_HTTP_DECRYPT_PATH") || undefined,
+  });
+}
+
+function getIncoProvider(): IncoEncryptProvider {
+  if (incoProvider) return incoProvider;
+  const fromEnv = buildIncoProviderFromEnv();
+  if (fromEnv) {
+    incoProvider = fromEnv;
+    return fromEnv;
+  }
+  throw new BaseChainServiceError(
+    "INCO_PROVIDER_NOT_CONFIGURED",
+    "Inco provider not configured. Use setIncoProvider(...) or INCO_HTTP_BASE_URL env.",
+  );
+}
+
+export function setIncoProvider(provider: IncoEncryptProvider): void {
+  incoProvider = provider;
+}
+
+export function createHttpIncoProvider(config: IncoHttpProviderConfig): IncoEncryptProvider {
+  return new HttpIncoProvider(config);
+}
 
 export class BasePokerOnchainAdapter {
   readonly config: BaseRuntimeConfig;
@@ -298,6 +476,104 @@ export class BasePokerOnchainAdapter {
     return this.write("processAllCards", [args.roomId, args.cards], args.feeWei);
   }
 
+  async encryptCardValue(value: number | bigint, context?: IncoEncryptContext): Promise<Hex> {
+    const provider = getIncoProvider();
+    return provider.encryptU256(normalizeCardValue(value), context);
+  }
+
+  async encryptCardValues(
+    values: Array<number | bigint>,
+    context?: IncoEncryptContext,
+  ): Promise<Hex[]> {
+    if (values.length !== 15) {
+      throw new BaseChainServiceError(
+        "INVALID_CARDS_LENGTH",
+        "Expected exactly 15 plain card values for poker flow",
+      );
+    }
+
+    const normalized = values.map(normalizeCardValue);
+    const provider = getIncoProvider();
+    if (provider.encryptManyU256) {
+      return provider.encryptManyU256(normalized, context);
+    }
+
+    const out: Hex[] = [];
+    for (let i = 0; i < normalized.length; i++) {
+      out.push(
+        await provider.encryptU256(normalized[i], {
+          ...context,
+          slot: i,
+        }),
+      );
+    }
+    return out;
+  }
+
+  async processAllCardsFromValues(args: ProcessAllCardsFromValuesArgs): Promise<BaseWriteResult> {
+    const cards = await this.encryptCardValues(args.values, { roomId: args.roomId });
+    return this.processAllCards({
+      roomId: args.roomId,
+      cards,
+      feeWei: args.feeWei,
+    });
+  }
+
+  async processCardsBatchFromValues(
+    args: ProcessCardsBatchFromValuesArgs,
+  ): Promise<BaseWriteResult> {
+    if (args.batchIndex < 0 || args.batchIndex > 7) {
+      throw new BaseChainServiceError("INVALID_BATCH_INDEX", "batchIndex must be in range [0, 7]");
+    }
+    if (args.values.length !== 15) {
+      throw new BaseChainServiceError(
+        "INVALID_CARDS_LENGTH",
+        "Expected exactly 15 plain card values for poker flow",
+      );
+    }
+
+    const all = await this.encryptCardValues(args.values, { roomId: args.roomId });
+    const idx0 = args.batchIndex * 2;
+    const idx1 = idx0 + 1;
+    return this.processCardsBatch({
+      roomId: args.roomId,
+      batchIndex: args.batchIndex,
+      card0: all[idx0],
+      card1: idx1 < 15 ? all[idx1] : all[0],
+      feeWei: args.feeWei,
+    });
+  }
+
+  async decryptHandle(handle: string, requester: Address): Promise<bigint> {
+    const provider = getIncoProvider();
+    if (!provider.decryptHandle) {
+      throw new BaseChainServiceError(
+        "INCO_DECRYPT_NOT_IMPLEMENTED",
+        "Configured Inco provider does not implement decryptHandle",
+      );
+    }
+    return provider.decryptHandle(handle, requester);
+  }
+
+  async decryptHandles(handles: string[], requester: Address): Promise<bigint[]> {
+    const provider = getIncoProvider();
+    if (provider.decryptHandles) {
+      return provider.decryptHandles(handles, requester);
+    }
+    if (!provider.decryptHandle) {
+      throw new BaseChainServiceError(
+        "INCO_DECRYPT_NOT_IMPLEMENTED",
+        "Configured Inco provider does not implement decryptHandle(s)",
+      );
+    }
+
+    const out: bigint[] = [];
+    for (const handle of handles) {
+      out.push(await provider.decryptHandle(handle, requester));
+    }
+    return out;
+  }
+
   async allowPlayersHoleCards(args: AllowPlayersHoleCardsArgs): Promise<BaseWriteResult> {
     return this.write("allowPlayersHoleCards", [args.roomId, args.maxSeats]);
   }
@@ -422,6 +698,18 @@ export async function processCardsBatchOnBase(args: ProcessCardsBatchArgs): Prom
   return getBaseOnchainAdapter().processCardsBatch(args);
 }
 
+export async function processAllCardsFromValuesOnBase(
+  args: ProcessAllCardsFromValuesArgs,
+): Promise<BaseTxResult> {
+  return getBaseOnchainAdapter().processAllCardsFromValues(args);
+}
+
+export async function processCardsBatchFromValuesOnBase(
+  args: ProcessCardsBatchFromValuesArgs,
+): Promise<BaseTxResult> {
+  return getBaseOnchainAdapter().processCardsBatchFromValues(args);
+}
+
 export async function allowPlayersHoleCardsOnBase(
   args: AllowPlayersHoleCardsArgs,
 ): Promise<BaseTxResult> {
@@ -462,6 +750,31 @@ export async function getPlayerRoomsOnBase(player: Address) {
   return getBaseOnchainAdapter().getPlayerRooms(player);
 }
 
+export async function encryptCardValueOnBase(
+  value: number | bigint,
+  context?: IncoEncryptContext,
+): Promise<Hex> {
+  return getBaseOnchainAdapter().encryptCardValue(value, context);
+}
+
+export async function encryptCardValuesOnBase(
+  values: Array<number | bigint>,
+  context?: IncoEncryptContext,
+): Promise<Hex[]> {
+  return getBaseOnchainAdapter().encryptCardValues(values, context);
+}
+
+export async function decryptHandleOnBase(handle: string, requester: Address): Promise<bigint> {
+  return getBaseOnchainAdapter().decryptHandle(handle, requester);
+}
+
+export async function decryptHandlesOnBase(
+  handles: string[],
+  requester: Address,
+): Promise<bigint[]> {
+  return getBaseOnchainAdapter().decryptHandles(handles, requester);
+}
+
 export async function healthCheckBaseAdapter() {
   const adapter = getBaseOnchainAdapter();
   const [network, latestBlock] = await Promise.all([
@@ -475,6 +788,7 @@ export async function healthCheckBaseAdapter() {
     pokerGameAddress: adapter.pokerGameAddress,
     hasSigner: Boolean(adapter.signer),
     signerAddress: adapter.signer ? await adapter.signer.getAddress() : undefined,
+    hasIncoProvider: Boolean(incoProvider || env("INCO_HTTP_BASE_URL")),
   };
 }
 
