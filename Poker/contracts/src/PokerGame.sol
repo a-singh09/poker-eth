@@ -62,12 +62,13 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
     }
 
     struct CardState {
-        euint256 cardOffset; // Encrypted random offset (0-51)
         euint256[10] dealCards; // Encrypted hole cards
         euint256[5] communityCards; // Encrypted community cards
         uint256 shuffleSeed; // From blockhash
         uint8 cardsDealt;
         uint8 communityRevealed;
+        uint8 cardsSubmitted;
+        uint16 submittedMask;
         bool cardsProcessed;
         bool playersAllowed;
     }
@@ -91,10 +92,70 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @dev Process encrypted cards using Inco FHE
+     * @dev Process encrypted cards submitted by backend in batches of 2
+     * @param _batchIndex Batch index (0..7), each batch carries 2 cards
+     * @param _card0 Encrypted card ciphertext
+     * @param _card1 Encrypted card ciphertext
      */
-    function processCards(
-        bytes32 _roomId
+    function processCardsBatch(
+        bytes32 _roomId,
+        uint8 _batchIndex,
+        bytes calldata _card0,
+        bytes calldata _card1
+    ) external payable nonReentrant onlyBackend(_roomId) roomExists(_roomId) {
+        Room storage room = rooms[_roomId];
+        CardState storage cs = cardStates[_roomId];
+
+        require(
+            room.state == GameState.WAITING || room.state == GameState.ACTIVE,
+            "Game not active"
+        );
+        require(!cs.cardsProcessed, "Cards already processed");
+        require(_batchIndex < 8, "Invalid batch");
+
+        if (cs.shuffleSeed == 0) {
+            cs.shuffleSeed = uint256(blockhash(block.number - 1));
+        }
+
+        uint8 idx0 = _batchIndex * 2;
+        uint8 idx1 = idx0 + 1;
+        uint8 cardsInBatch = 0;
+
+        if (idx0 < 15) cardsInBatch++;
+        if (idx1 < 15) cardsInBatch++;
+
+        if (cardsInBatch > 0) {
+            uint256 feePerOp = 0;
+            try inco.getFee() returns (uint256 feeValue) {
+                feePerOp = feeValue;
+            } catch {
+                feePerOp = 0;
+            }
+            if (feePerOp > 0) {
+                require(msg.value >= feePerOp * cardsInBatch, "Insufficient fee");
+            }
+        }
+
+        if (idx0 < 15) {
+            _storeCard(_roomId, idx0, _card0);
+        }
+        if (idx1 < 15) {
+            _storeCard(_roomId, idx1, _card1);
+        }
+
+        if (cs.cardsSubmitted == 15) {
+            cs.cardsProcessed = true;
+            cs.cardsDealt = _activePlayerCount(room) * 2;
+            emit CardsDealt(_roomId, cs.cardsDealt);
+        }
+    }
+
+    /**
+     * @dev Process all 15 encrypted cards in one call
+     */
+    function processAllCards(
+        bytes32 _roomId,
+        bytes[15] calldata _cards
     ) external payable nonReentrant onlyBackend(_roomId) roomExists(_roomId) {
         Room storage room = rooms[_roomId];
         CardState storage cs = cardStates[_roomId];
@@ -105,38 +166,26 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         );
         require(!cs.cardsProcessed, "Cards already processed");
 
-        (, uint256 requiredFee) = estimateProcessCardsFee(_roomId);
-        if (requiredFee > 0) {
-            require(msg.value >= requiredFee, "Insufficient fee");
+        if (cs.shuffleSeed == 0) {
+            cs.shuffleSeed = uint256(blockhash(block.number - 1));
         }
 
-        // Initialize shuffle seed from blockhash
-        cs.shuffleSeed = uint256(blockhash(block.number - 1));
-
-        // Generate encrypted offset and cards
-        cs.cardOffset = e.randBounded(52);
-
-        // Deal hole cards (encrypted)
-        for (uint8 i = 0; i < room.maxPlayers; i++) {
-            if (room.seats[i].isActive) {
-                // Generate and store cards for active players
-                euint256 c1 = e.randBounded(52);
-                euint256 c2 = e.randBounded(52);
-
-                room.seats[i].holeCard1 = c1;
-                room.seats[i].holeCard2 = c2;
-
-                cs.cardsDealt += 2;
-            }
+        uint256 feePerOp = 0;
+        try inco.getFee() returns (uint256 feeValue) {
+            feePerOp = feeValue;
+        } catch {
+            feePerOp = 0;
+        }
+        if (feePerOp > 0) {
+            require(msg.value >= feePerOp * 15, "Insufficient fee");
         }
 
-        // Deal community cards (encrypted)
-        for (uint8 i = 0; i < 5; i++) {
-            cs.communityCards[i] = e.randBounded(52);
+        for (uint8 i = 0; i < 15; i++) {
+            _storeCard(_roomId, i, _cards[i]);
         }
 
         cs.cardsProcessed = true;
-
+        cs.cardsDealt = _activePlayerCount(room) * 2;
         emit CardsDealt(_roomId, cs.cardsDealt);
     }
 
@@ -589,14 +638,7 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
     function estimateProcessCardsFee(
         bytes32 _roomId
     ) public view roomExists(_roomId) returns (uint256 ops, uint256 fee) {
-        Room storage room = rooms[_roomId];
-
-        uint256 opsCount = 1 + 5;
-        for (uint8 i = 0; i < room.maxPlayers; i++) {
-            if (room.seats[i].isActive) {
-                opsCount += 2;
-            }
-        }
+        uint256 opsCount = 15;
 
         uint256 feePerOp = 0;
         try inco.getFee() returns (uint256 feeValue) {
@@ -616,6 +658,14 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
             rooms[_roomId].seats[_seatIndex].holeCard1,
             rooms[_roomId].seats[_seatIndex].holeCard2
         );
+    }
+
+    function getCommunityCard(
+        bytes32 _roomId,
+        uint8 _index
+    ) external view returns (euint256) {
+        require(_index < 5, "Invalid index");
+        return cardStates[_roomId].communityCards[_index];
     }
 
     // ============ SETTLEMENT ============
@@ -648,6 +698,33 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         require(token.transfer(room.winner, payout), "Payout failed");
 
         emit WinnerDeclared(_roomId, room.winner, payout, rake);
+    }
+
+    function closeRoom(bytes32 _roomId) external onlyBackend(_roomId) roomExists(_roomId) {
+        Room storage room = rooms[_roomId];
+
+        require(
+            room.state == GameState.FINISHED || room.state == GameState.CANCELLED,
+            "Room not closed"
+        );
+        require(room.pot == 0, "Pot not settled");
+
+        _removeFromActiveRooms(_roomId);
+        delete cardStates[_roomId];
+        delete rooms[_roomId];
+
+        emit RoomClosed(_roomId);
+    }
+
+    function cleanupPlayerRoom(address _player, bytes32 _roomId) external onlyBackend(_roomId) {
+        bytes32[] storage roomsForPlayer = playerRooms[_player];
+        for (uint256 i = 0; i < roomsForPlayer.length; i++) {
+            if (roomsForPlayer[i] == _roomId) {
+                roomsForPlayer[i] = roomsForPlayer[roomsForPlayer.length - 1];
+                roomsForPlayer.pop();
+                break;
+            }
+        }
     }
 
     // ============ ADMIN FUNCTIONS ============
@@ -698,5 +775,46 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
                 break;
             }
         }
+    }
+
+    function _activePlayerCount(Room storage room) internal view returns (uint8) {
+        uint8 count = 0;
+        for (uint8 i = 0; i < room.maxPlayers; i++) {
+            if (room.seats[i].isActive) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    function _storeCard(
+        bytes32 _roomId,
+        uint8 _index,
+        bytes calldata _ciphertext
+    ) internal {
+        CardState storage cs = cardStates[_roomId];
+
+        uint16 bit = uint16(1 << _index);
+        require(cs.submittedMask & bit == 0, "Card already set");
+
+        address backend = rooms[_roomId].backend;
+        if (backend == address(0)) backend = owner();
+
+        euint256 handle = e.newEuint256(_ciphertext, backend);
+
+        if (_index < 10) {
+            cs.dealCards[_index] = handle;
+            uint8 seatIndex = _index / 2;
+            if (_index % 2 == 0) {
+                rooms[_roomId].seats[seatIndex].holeCard1 = handle;
+            } else {
+                rooms[_roomId].seats[seatIndex].holeCard2 = handle;
+            }
+        } else {
+            cs.communityCards[_index - 10] = handle;
+        }
+
+        cs.submittedMask |= bit;
+        cs.cardsSubmitted += 1;
     }
 }
