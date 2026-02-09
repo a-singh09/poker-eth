@@ -2,327 +2,117 @@
 pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
-
-// Inco Lightning SDK import
 import {euint256, e, inco} from "@inco/lightning/Lib.sol";
 
 /**
  * @title PokerGame
- * @dev Manages Texas Hold'em Poker game rooms with Inco FHE encrypted cards
- *
- * Architecture:
- * - Room/Table management with configurable buy-in range and blinds
- * - Encrypted card state using Inco FHE (euint256)
- * - Backend-driven game flow with on-chain fund custody
- * - Progressive community card reveals
+ * @dev Base V1: minimal on-chain room lifecycle, card permissions, and settlement.
+ * All betting rounds and hand evaluation are handled off-chain by backend.
  */
 contract PokerGame is Ownable, ReentrancyGuard, Pausable {
-    IERC20 public token;
+    using SafeERC20 for IERC20;
+
+    // ============ ERRORS ============
+    error InvalidAddress();
+    error InvalidBuyInRange();
+    error InvalidBuyIn();
+    error InvalidSmallBlind();
+    error InvalidMaxPlayers();
+    error RoomDoesNotExist();
+    error RoomAlreadyExists();
+    error NotAuthorizedBackend();
+    error NotAuthorized();
+    error InvalidRoomState();
+    error NeedMorePlayers();
+    error AlreadyJoined();
+    error NotJoined();
+    error InvalidSeat();
+    error SeatTaken();
+    error CardsAlreadyProcessed();
+    error CardsNotProcessed();
+    error InvalidBatch();
+    error CardAlreadySet();
+    error InsufficientFee();
+    error PlayersAlreadyAllowed();
+    error InvalidSeatLimit();
+    error WinnerNotActive();
+    error EmptyPot();
+    error PotNotZero();
+    error RakeTooHigh();
 
     // ============ CONSTANTS ============
-    uint8 public constant MAX_PLAYERS = 9;
     uint8 public constant MIN_PLAYERS = 2;
-    uint256 public constant GAME_TIMEOUT = 2 hours;
+    uint8 public constant MAX_PLAYERS = 5;
 
-    // ============ ENUMS ============
+    // ============ TYPES ============
     enum GameState {
         WAITING,
         ACTIVE,
         FINISHED,
         CANCELLED
     }
-    enum GameStage {
-        PREFLOP,
-        FLOP,
-        TURN,
-        RIVER,
-        SHOWDOWN
-    }
 
-    // ============ STRUCTS ============
-
-    /**
-     * @dev Player seat at a table
-     */
     struct Seat {
         address player;
         uint256 chips;
-        uint256 currentBet;
-        uint256 totalBet;
         bool isActive;
-        bool isFolded;
-        bool isAllIn;
-        bool hasActed;
-        // Encrypted hole cards (handles)
         euint256 holeCard1;
         euint256 holeCard2;
     }
 
     struct CardState {
-        euint256[10] dealCards; // Encrypted hole cards
-        euint256[5] communityCards; // Encrypted community cards
-        uint256 shuffleSeed; // From blockhash
-        uint8 cardsDealt;
-        uint8 communityRevealed;
+        euint256[10] dealCards;
+        euint256[5] communityCards;
+        uint8[5] seatOrder; // Active seats in deterministic order
+        uint256 shuffleSeed;
         uint8 cardsSubmitted;
+        uint8 activeSeatCount;
         uint16 submittedMask;
+        bool seatOrderSet;
         bool cardsProcessed;
+        bool holeCardsAssigned;
         bool playersAllowed;
     }
 
-    // ============ GAME FLOW ============
-
-    function startGame(
-        bytes32 _roomId
-    ) external nonReentrant onlyBackend(_roomId) roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
-        CardState storage cs = cardStates[_roomId];
-
-        require(room.state == GameState.WAITING, "Game already started");
-        require(room.playerCount >= MIN_PLAYERS, "Need at least 2 players");
-        require(cs.cardsProcessed, "Cards not processed");
-
-        room.state = GameState.ACTIVE;
-        room.stage = GameStage.PREFLOP;
-
-        emit GameStarted(_roomId, room.pot, room.playerCount);
-    }
-
-    /**
-     * @dev Process encrypted cards submitted by backend in batches of 2
-     * @param _batchIndex Batch index (0..7), each batch carries 2 cards
-     * @param _card0 Encrypted card ciphertext
-     * @param _card1 Encrypted card ciphertext
-     */
-    function processCardsBatch(
-        bytes32 _roomId,
-        uint8 _batchIndex,
-        bytes calldata _card0,
-        bytes calldata _card1
-    ) external payable nonReentrant onlyBackend(_roomId) roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
-        CardState storage cs = cardStates[_roomId];
-
-        require(
-            room.state == GameState.WAITING || room.state == GameState.ACTIVE,
-            "Game not active"
-        );
-        require(!cs.cardsProcessed, "Cards already processed");
-        require(_batchIndex < 8, "Invalid batch");
-
-        if (cs.shuffleSeed == 0) {
-            cs.shuffleSeed = uint256(blockhash(block.number - 1));
-        }
-
-        uint8 idx0 = _batchIndex * 2;
-        uint8 idx1 = idx0 + 1;
-        uint8 cardsInBatch = 0;
-
-        if (idx0 < 15) cardsInBatch++;
-        if (idx1 < 15) cardsInBatch++;
-
-        if (cardsInBatch > 0) {
-            uint256 feePerOp = 0;
-            try inco.getFee() returns (uint256 feeValue) {
-                feePerOp = feeValue;
-            } catch {
-                feePerOp = 0;
-            }
-            if (feePerOp > 0) {
-                require(msg.value >= feePerOp * cardsInBatch, "Insufficient fee");
-            }
-        }
-
-        if (idx0 < 15) {
-            _storeCard(_roomId, idx0, _card0);
-        }
-        if (idx1 < 15) {
-            _storeCard(_roomId, idx1, _card1);
-        }
-
-        if (cs.cardsSubmitted == 15) {
-            cs.cardsProcessed = true;
-            cs.cardsDealt = _activePlayerCount(room) * 2;
-            emit CardsDealt(_roomId, cs.cardsDealt);
-        }
-    }
-
-    /**
-     * @dev Process all 15 encrypted cards in one call
-     */
-    function processAllCards(
-        bytes32 _roomId,
-        bytes[15] calldata _cards
-    ) external payable nonReentrant onlyBackend(_roomId) roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
-        CardState storage cs = cardStates[_roomId];
-
-        require(
-            room.state == GameState.WAITING || room.state == GameState.ACTIVE,
-            "Game not active"
-        );
-        require(!cs.cardsProcessed, "Cards already processed");
-
-        if (cs.shuffleSeed == 0) {
-            cs.shuffleSeed = uint256(blockhash(block.number - 1));
-        }
-
-        uint256 feePerOp = 0;
-        try inco.getFee() returns (uint256 feeValue) {
-            feePerOp = feeValue;
-        } catch {
-            feePerOp = 0;
-        }
-        if (feePerOp > 0) {
-            require(msg.value >= feePerOp * 15, "Insufficient fee");
-        }
-
-        for (uint8 i = 0; i < 15; i++) {
-            _storeCard(_roomId, i, _cards[i]);
-        }
-
-        cs.cardsProcessed = true;
-        cs.cardsDealt = _activePlayerCount(room) * 2;
-        emit CardsDealt(_roomId, cs.cardsDealt);
-    }
-
-    /**
-     * @dev Reveal community cards to backend (all 5 at once)
-     * Matches Solana flow where backend manages game state off-chain
-     */
-    function revealCommunity(
-        bytes32 _roomId
-    ) public onlyBackend(_roomId) roomExists(_roomId) {
-        CardState storage cs = cardStates[_roomId];
-        require(cs.cardsProcessed, "Cards not processed");
-
-        address backend = rooms[_roomId].backend;
-        if (backend == address(0)) backend = owner();
-
-        // Allow backend to decrypt ALL 5 community cards
-        for (uint8 i = 0; i < 5; i++) {
-            e.allow(cs.communityCards[i], backend);
-        }
-
-        // Note: on-chain reveals via e.reveal happen in advanceStage
-    }
-
-    /**
-     * @dev Allow a player's hole cards to be decrypted (showdown only)
-     */
-    function allowPlayersHoleCards(
-        bytes32 _roomId,
-        uint8 _maxSeats
-    ) public roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
-        CardState storage cs = cardStates[_roomId];
-
-        require(room.state == GameState.ACTIVE, "Game not active");
-        require(cs.cardsProcessed, "Cards not processed");
-        require(!cs.playersAllowed, "Players already allowed");
-        require(
-            msg.sender == room.backend || msg.sender == owner(),
-            "Not authorized"
-        );
-
-        uint8 limit = _maxSeats;
-        if (limit == 0 || limit > room.maxPlayers) {
-            limit = room.maxPlayers;
-        }
-
-        for (uint8 i = 0; i < limit; i++) {
-            if (room.seats[i].isActive) {
-                e.allow(room.seats[i].holeCard1, room.seats[i].player);
-                e.allow(room.seats[i].holeCard2, room.seats[i].player);
-                emit HandRevealed(_roomId, room.seats[i].player);
-            }
-        }
-
-        cs.playersAllowed = true;
-    }
-
-    /**
-     * @dev Allow players' hole cards and backend community access in one call
-     */
-    function allowHoleCardsAndCommunity(
-        bytes32 _roomId,
-        uint8 _maxSeats
-    ) external onlyBackend(_roomId) roomExists(_roomId) {
-        allowPlayersHoleCards(_roomId, _maxSeats);
-        revealCommunity(_roomId);
-    }
-
-    /**
-     * @dev Reveal a player's hand publicly (showdown only)
-     */
-    function revealHand(
-        bytes32 _roomId,
-        uint8 _seatIndex
-    ) external roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
-        Seat storage seat = room.seats[_seatIndex];
-
-        require(seat.isActive, "Inactive seat");
-        require(
-            msg.sender == seat.player ||
-                msg.sender == room.backend ||
-                msg.sender == owner(),
-            "Not authorized"
-        );
-
-        e.reveal(seat.holeCard1);
-        e.reveal(seat.holeCard2);
-
-        emit HandRevealed(_roomId, seat.player);
-    }
-
-    /**
-     * @dev Reveal community cards progressively
-     */
-    // Stage progression is handled off-chain by backend.
-
-    /**
-     * @dev Poker table/room structure
-     */
     struct Room {
         bytes32 roomId;
         address creator;
-        address backend; // Backend authority for game operations
         uint256 buyInMin;
         uint256 buyInMax;
         uint256 smallBlind;
         uint256 bigBlind;
         uint256 pot;
-        uint256 currentBet; // Current bet to match
         uint8 maxPlayers;
         uint8 playerCount;
-        uint8 dealerSeat; // Dealer button position
-        uint8 currentTurn; // Current player's turn (seat index)
         GameState state;
-        GameStage stage;
         address winner;
         uint256 createdAt;
         uint256 finishedAt;
-        mapping(uint8 => Seat) seats; // Seat index => Seat
-        mapping(address => uint8) playerSeat; // Player => seat index
+        mapping(uint8 => Seat) seats;
+        mapping(address => uint8) playerSeat;
         mapping(address => bool) hasJoined;
     }
 
-    // ============ STATE VARIABLES ============
+    // ============ STATE ============
+    IERC20 public immutable token;
+    address public backend;
+    address public treasury;
+
+    uint256 public rakeFee = 500; // 5%
+    uint256 public totalRakeCollected;
+    uint256 public roomNonce;
+
     mapping(bytes32 => Room) public rooms;
     mapping(bytes32 => CardState) public cardStates;
     mapping(address => bytes32[]) public playerRooms;
     bytes32[] public activeRoomIds;
 
-    // Platform rake (in basis points, 100 = 1%)
-    uint256 public rakeFee = 500; // 5%
-    address public treasury;
-    uint256 public totalRakeCollected;
-
     // ============ EVENTS ============
+    event BackendUpdated(address indexed newBackend);
     event RoomCreated(
         bytes32 indexed roomId,
         address indexed creator,
@@ -330,7 +120,8 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         uint256 buyInMax,
         uint256 smallBlind,
         uint256 bigBlind,
-        uint8 maxPlayers
+        uint8 maxPlayers,
+        uint256 creatorBuyIn
     );
     event PlayerJoined(
         bytes32 indexed roomId,
@@ -344,270 +135,385 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         uint256 refund
     );
     event GameStarted(bytes32 indexed roomId, uint256 pot, uint8 playerCount);
-    event BlindsCollected(
-        bytes32 indexed roomId,
-        address smallBlindPlayer,
-        address bigBlindPlayer,
-        uint256 smallBlind,
-        uint256 bigBlind
-    );
     event CardsDealt(bytes32 indexed roomId, uint8 playerCount);
-    event BetPlaced(
-        bytes32 indexed roomId,
-        address indexed player,
-        uint256 amount
-    );
-    event PlayerFolded(bytes32 indexed roomId, address indexed player);
-    event PlayerChecked(bytes32 indexed roomId, address indexed player);
-    event PlayerCalled(
-        bytes32 indexed roomId,
-        address indexed player,
-        uint256 amount
-    );
-    event PlayerRaised(
-        bytes32 indexed roomId,
-        address indexed player,
-        uint256 amount
-    );
-    event PlayerAllIn(
-        bytes32 indexed roomId,
-        address indexed player,
-        uint256 amount
-    );
-    event CommunityCardsRevealed(
-        bytes32 indexed roomId,
-        GameStage stage,
-        uint8 cardsRevealed
-    );
+    event HandRevealed(bytes32 indexed roomId, address indexed player);
     event WinnerDeclared(
         bytes32 indexed roomId,
         address indexed winner,
-        uint256 amount,
+        uint256 payout,
         uint256 rake
     );
     event RoomClosed(bytes32 indexed roomId);
-    event GameTimeout(bytes32 indexed roomId);
     event RakeFeeUpdated(uint256 newRakeFee);
     event TreasuryUpdated(address indexed newTreasury);
-    event EmergencyWithdraw(
-        bytes32 indexed roomId,
-        address indexed player,
-        uint256 amount
-    );
-    event HandRevealed(bytes32 indexed roomId, address indexed player);
 
     // ============ MODIFIERS ============
-    modifier onlyBackend(bytes32 _roomId) {
-        require(
-            msg.sender == rooms[_roomId].backend || msg.sender == owner(),
-            "Not authorized backend"
-        );
+    modifier roomExists(bytes32 roomId) {
+        if (rooms[roomId].creator == address(0)) revert RoomDoesNotExist();
         _;
     }
 
-    modifier roomExists(bytes32 _roomId) {
-        require(rooms[_roomId].creator != address(0), "Room does not exist");
+    modifier onlyBackend() {
+        if (msg.sender != backend && msg.sender != owner()) {
+            revert NotAuthorizedBackend();
+        }
         _;
     }
 
     // ============ CONSTRUCTOR ============
-    constructor(address _token, address _treasury) Ownable(msg.sender) {
-        require(_token != address(0), "Invalid token address");
-        require(_treasury != address(0), "Invalid treasury address");
-
-        token = IERC20(_token);
-        treasury = _treasury;
+    constructor(
+        address token_,
+        address treasury_
+    ) Ownable(msg.sender) {
+        if (token_ == address(0) || treasury_ == address(0)) {
+            revert InvalidAddress();
+        }
+        token = IERC20(token_);
+        treasury = treasury_;
+        backend = msg.sender;
     }
 
     // ============ ROOM MANAGEMENT ============
-
-    /**
-     * @dev Create a new poker room/table
-     * @param _buyInMin Minimum buy-in amount
-     * @param _buyInMax Maximum buy-in amount
-     * @param _smallBlind Small blind amount
-     * @param _maxPlayers Maximum players (2-9)
-     */
     function createRoom(
-        uint256 _buyInMin,
-        uint256 _buyInMax,
-        uint256 _smallBlind,
-        uint8 _maxPlayers
-    ) external nonReentrant whenNotPaused returns (bytes32) {
-        require(_buyInMin > 0, "Buy-in must be positive");
-        require(_buyInMax >= _buyInMin, "Max must be >= min");
-        require(
-            _maxPlayers >= MIN_PLAYERS && _maxPlayers <= MAX_PLAYERS,
-            "Invalid max players"
-        );
-        require(_smallBlind > 0, "Small blind must be positive");
+        uint256 buyInMin,
+        uint256 buyInMax,
+        uint256 smallBlind,
+        uint8 maxPlayers,
+        uint256 creatorBuyIn
+    ) external nonReentrant whenNotPaused returns (bytes32 roomId) {
+        if (buyInMin == 0 || buyInMax < buyInMin) revert InvalidBuyInRange();
+        if (smallBlind == 0) revert InvalidSmallBlind();
+        if (maxPlayers < MIN_PLAYERS || maxPlayers > MAX_PLAYERS) revert InvalidMaxPlayers();
+        if (creatorBuyIn < buyInMin || creatorBuyIn > buyInMax) revert InvalidBuyIn();
 
-        // Generate unique room ID
-        bytes32 fullHash = keccak256(
-            abi.encodePacked(
-                msg.sender,
-                block.timestamp,
-                block.prevrandao,
-                activeRoomIds.length
-            )
-        );
-        bytes32 roomId = bytes32(
-            uint256(fullHash) &
-                0xFFFFFF00000000000000000000000000000000000000000000000000000000
-        );
+        roomNonce++;
+        roomId = keccak256(abi.encodePacked(address(this), block.chainid, roomNonce));
+        if (rooms[roomId].creator != address(0)) revert RoomAlreadyExists();
 
         Room storage room = rooms[roomId];
         room.roomId = roomId;
         room.creator = msg.sender;
-        room.backend = owner(); // Default to contract owner as backend
-        room.buyInMin = _buyInMin;
-        room.buyInMax = _buyInMax;
-        room.smallBlind = _smallBlind;
-        room.bigBlind = _smallBlind * 2;
-        room.maxPlayers = _maxPlayers;
+        room.buyInMin = buyInMin;
+        room.buyInMax = buyInMax;
+        room.smallBlind = smallBlind;
+        room.bigBlind = smallBlind * 2;
+        room.maxPlayers = maxPlayers;
+        room.playerCount = 1;
+        room.pot = creatorBuyIn;
         room.state = GameState.WAITING;
-        room.stage = GameStage.PREFLOP;
         room.createdAt = block.timestamp;
 
-        // Track room
+        // Auto-join creator at seat 0.
+        Seat storage creatorSeat = room.seats[0];
+        creatorSeat.player = msg.sender;
+        creatorSeat.chips = creatorBuyIn;
+        creatorSeat.isActive = true;
+        room.playerSeat[msg.sender] = 0;
+        room.hasJoined[msg.sender] = true;
+
         activeRoomIds.push(roomId);
+        playerRooms[msg.sender].push(roomId);
+
+        token.safeTransferFrom(msg.sender, address(this), creatorBuyIn);
 
         emit RoomCreated(
             roomId,
             msg.sender,
-            _buyInMin,
-            _buyInMax,
-            _smallBlind,
-            _smallBlind * 2,
-            _maxPlayers
+            buyInMin,
+            buyInMax,
+            smallBlind,
+            room.bigBlind,
+            maxPlayers,
+            creatorBuyIn
         );
-
-        return roomId;
+        emit PlayerJoined(roomId, msg.sender, 0, creatorBuyIn);
     }
 
-    /**
-     * @dev Join a room at a specific seat
-     * @param _roomId Room to join
-     * @param _seatIndex Seat to take (0-8)
-     * @param _buyIn Amount to buy in with
-     */
     function joinRoom(
-        bytes32 _roomId,
-        uint8 _seatIndex,
-        uint256 _buyIn
-    ) external nonReentrant whenNotPaused roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
+        bytes32 roomId,
+        uint8 seatIndex,
+        uint256 buyIn
+    ) external nonReentrant whenNotPaused roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        if (room.state != GameState.WAITING) revert InvalidRoomState();
+        if (room.hasJoined[msg.sender]) revert AlreadyJoined();
+        if (seatIndex >= room.maxPlayers) revert InvalidSeat();
+        if (room.seats[seatIndex].player != address(0)) revert SeatTaken();
+        if (buyIn < room.buyInMin || buyIn > room.buyInMax) revert InvalidBuyIn();
 
-        require(room.state == GameState.WAITING, "Room not accepting players");
-        require(!room.hasJoined[msg.sender], "Already joined this room");
-        require(_seatIndex < room.maxPlayers, "Invalid seat index");
-        require(room.seats[_seatIndex].player == address(0), "Seat taken");
-        require(
-            _buyIn >= room.buyInMin && _buyIn <= room.buyInMax,
-            "Buy-in out of range"
-        );
-        require(
-            token.balanceOf(msg.sender) >= _buyIn,
-            "Insufficient token balance"
-        );
-
-        // Transfer buy-in from player
-        require(
-            token.transferFrom(msg.sender, address(this), _buyIn),
-            "Token transfer failed"
-        );
-
-        // Set up seat
-        Seat storage seat = room.seats[_seatIndex];
+        Seat storage seat = room.seats[seatIndex];
         seat.player = msg.sender;
-        seat.chips = _buyIn;
+        seat.chips = buyIn;
         seat.isActive = true;
 
+        room.playerSeat[msg.sender] = seatIndex;
         room.hasJoined[msg.sender] = true;
-        room.playerSeat[msg.sender] = _seatIndex;
         room.playerCount++;
-        room.pot += _buyIn;
+        room.pot += buyIn;
+        playerRooms[msg.sender].push(roomId);
 
-        playerRooms[msg.sender].push(_roomId);
+        token.safeTransferFrom(msg.sender, address(this), buyIn);
 
-        emit PlayerJoined(_roomId, msg.sender, _seatIndex, _buyIn);
+        emit PlayerJoined(roomId, msg.sender, seatIndex, buyIn);
     }
 
-    /**
-     * @dev Leave room before game starts (get refund)
-     */
     function leaveRoom(
-        bytes32 _roomId
-    ) external nonReentrant roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
-
-        require(room.hasJoined[msg.sender], "Not in this room");
-        require(room.state == GameState.WAITING, "Game already started");
+        bytes32 roomId
+    ) external nonReentrant roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        if (!room.hasJoined[msg.sender]) revert NotJoined();
+        if (room.state != GameState.WAITING) revert InvalidRoomState();
 
         uint8 seatIndex = room.playerSeat[msg.sender];
         Seat storage seat = room.seats[seatIndex];
         uint256 refund = seat.chips;
+        if (refund == 0) revert InvalidBuyIn();
 
-        require(refund > 0, "No balance to refund");
-
-        // Clear seat
         seat.player = address(0);
         seat.chips = 0;
         seat.isActive = false;
-
         room.hasJoined[msg.sender] = false;
+        delete room.playerSeat[msg.sender];
+
         room.playerCount--;
         room.pot -= refund;
+        _removePlayerRoom(msg.sender, roomId);
 
-        // Transfer refund
-        require(token.transfer(msg.sender, refund), "Refund transfer failed");
+        token.safeTransfer(msg.sender, refund);
+        emit PlayerLeft(roomId, msg.sender, refund);
 
-        emit PlayerLeft(_roomId, msg.sender, refund);
-
-        // Cancel room if no players left
         if (room.playerCount == 0) {
             room.state = GameState.CANCELLED;
-            _removeFromActiveRooms(_roomId);
-            emit RoomClosed(_roomId);
+            room.finishedAt = block.timestamp;
+            _removeFromActiveRooms(roomId);
         }
     }
 
-    // ============ GAME FLOW (Backend Authority) ============
+    // ============ GAME FLOW ============
+    function startGame(
+        bytes32 roomId
+    ) external nonReentrant onlyBackend roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        CardState storage cs = cardStates[roomId];
+
+        if (room.state != GameState.WAITING) revert InvalidRoomState();
+        if (room.playerCount < MIN_PLAYERS) revert NeedMorePlayers();
+
+        room.state = GameState.ACTIVE;
+        _captureSeatOrder(roomId, room, cs);
+
+        if (cs.cardsProcessed && !cs.holeCardsAssigned) {
+            _assignHoleCards(roomId, room, cs);
+        }
+
+        emit GameStarted(roomId, room.pot, room.playerCount);
+    }
 
     /**
-     * @dev Start the game (backend only)
+     * @dev Process encrypted cards in batches of 2 cards.
+     * Total cards expected: 15 (10 hole-card slots + 5 community cards).
      */
+    function processCardsBatch(
+        bytes32 roomId,
+        uint8 batchIndex,
+        bytes calldata card0,
+        bytes calldata card1
+    ) external payable nonReentrant onlyBackend roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        CardState storage cs = cardStates[roomId];
 
+        if (room.state != GameState.WAITING && room.state != GameState.ACTIVE) {
+            revert InvalidRoomState();
+        }
+        if (cs.cardsProcessed) revert CardsAlreadyProcessed();
+        if (batchIndex >= 8) revert InvalidBatch();
+
+        if (cs.shuffleSeed == 0) {
+            cs.shuffleSeed = uint256(blockhash(block.number - 1));
+        }
+
+        uint8 idx0 = batchIndex * 2;
+        uint8 idx1 = idx0 + 1;
+        uint8 cardsInBatch = 0;
+        if (idx0 < 15) cardsInBatch++;
+        if (idx1 < 15) cardsInBatch++;
+
+        uint256 feePerOp = _currentIncoFee();
+        if (feePerOp > 0 && msg.value < feePerOp * cardsInBatch) {
+            revert InsufficientFee();
+        }
+
+        if (idx0 < 15) _storeCard(roomId, idx0, card0);
+        if (idx1 < 15) _storeCard(roomId, idx1, card1);
+
+        if (cs.cardsSubmitted == 15) {
+            _finalizeCards(roomId, room, cs);
+        }
+    }
+
+    function processAllCards(
+        bytes32 roomId,
+        bytes[15] calldata cards
+    ) external payable nonReentrant onlyBackend roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        CardState storage cs = cardStates[roomId];
+
+        if (room.state != GameState.WAITING && room.state != GameState.ACTIVE) {
+            revert InvalidRoomState();
+        }
+        if (cs.cardsProcessed) revert CardsAlreadyProcessed();
+
+        if (cs.shuffleSeed == 0) {
+            cs.shuffleSeed = uint256(blockhash(block.number - 1));
+        }
+
+        uint256 feePerOp = _currentIncoFee();
+        if (feePerOp > 0 && msg.value < feePerOp * 15) {
+            revert InsufficientFee();
+        }
+
+        for (uint8 i = 0; i < 15; i++) {
+            _storeCard(roomId, i, cards[i]);
+        }
+
+        _finalizeCards(roomId, room, cs);
+    }
+
+    /**
+     * @dev Allow backend to decrypt all community cards.
+     */
+    function revealCommunity(
+        bytes32 roomId
+    ) public onlyBackend roomExists(roomId) {
+        CardState storage cs = cardStates[roomId];
+        if (!cs.cardsProcessed) revert CardsNotProcessed();
+
+        for (uint8 i = 0; i < 5; i++) {
+            e.allow(cs.communityCards[i], backend);
+        }
+    }
+
+    /**
+     * @dev Allow each active player to decrypt own hole cards.
+     */
+    function allowPlayersHoleCards(
+        bytes32 roomId,
+        uint8 maxSeats
+    ) public onlyBackend roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        CardState storage cs = cardStates[roomId];
+
+        if (room.state != GameState.ACTIVE) revert InvalidRoomState();
+        if (!cs.cardsProcessed) revert CardsNotProcessed();
+        if (cs.playersAllowed) revert PlayersAlreadyAllowed();
+
+        if (!cs.seatOrderSet) {
+            _captureSeatOrder(roomId, room, cs);
+        }
+        if (!cs.holeCardsAssigned) {
+            _assignHoleCards(roomId, room, cs);
+        }
+
+        uint8 limit = maxSeats;
+        if (limit == 0 || limit > cs.activeSeatCount) {
+            limit = cs.activeSeatCount;
+        }
+        if (limit != cs.activeSeatCount) revert InvalidSeatLimit();
+
+        for (uint8 slot = 0; slot < limit; slot++) {
+            uint8 seatIndex = cs.seatOrder[slot];
+            Seat storage seat = room.seats[seatIndex];
+            if (seat.isActive) {
+                e.allow(seat.holeCard1, seat.player);
+                e.allow(seat.holeCard2, seat.player);
+                emit HandRevealed(roomId, seat.player);
+            }
+        }
+
+        cs.playersAllowed = true;
+    }
+
+    function allowHoleCardsAndCommunity(
+        bytes32 roomId,
+        uint8 maxSeats
+    ) external onlyBackend roomExists(roomId) {
+        allowPlayersHoleCards(roomId, maxSeats);
+        revealCommunity(roomId);
+    }
+
+    // ============ SETTLEMENT ============
+    function settleGame(
+        bytes32 roomId,
+        uint8 winnerSeat
+    ) external nonReentrant onlyBackend roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        if (room.state != GameState.ACTIVE) revert InvalidRoomState();
+        if (winnerSeat >= room.maxPlayers) revert InvalidSeat();
+        Seat storage winner = room.seats[winnerSeat];
+        if (!winner.isActive) revert WinnerNotActive();
+
+        uint256 pot = room.pot;
+        if (pot == 0) revert EmptyPot();
+
+        uint256 rake = (pot * rakeFee) / 10000;
+        uint256 payout = pot - rake;
+
+        room.pot = 0;
+        room.winner = winner.player;
+        room.state = GameState.FINISHED;
+        room.finishedAt = block.timestamp;
+        _removeFromActiveRooms(roomId);
+
+        if (rake > 0) {
+            token.safeTransfer(treasury, rake);
+            totalRakeCollected += rake;
+        }
+        token.safeTransfer(room.winner, payout);
+
+        emit WinnerDeclared(roomId, room.winner, payout, rake);
+    }
+
+    function closeRoom(
+        bytes32 roomId
+    ) external onlyBackend roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        if (room.state != GameState.FINISHED && room.state != GameState.CANCELLED) {
+            revert InvalidRoomState();
+        }
+        if (room.pot != 0) revert PotNotZero();
+
+        for (uint8 i = 0; i < room.maxPlayers; i++) {
+            address player = room.seats[i].player;
+            if (player != address(0)) {
+                _removePlayerRoom(player, roomId);
+            }
+        }
+
+        _removeFromActiveRooms(roomId);
+        delete cardStates[roomId];
+        delete rooms[roomId];
+
+        emit RoomClosed(roomId);
+    }
+
+    // ============ VIEWS ============
     function getSeat(
-        bytes32 _roomId,
-        uint8 _seatIndex
+        bytes32 roomId,
+        uint8 seatIndex
     )
         external
         view
-        returns (
-            address player,
-            uint256 chips,
-            uint256 currentBet,
-            bool isActive,
-            bool isFolded,
-            bool isAllIn
-        )
+        roomExists(roomId)
+        returns (address player, uint256 chips, bool isActive)
     {
-        Seat storage seat = rooms[_roomId].seats[_seatIndex];
-        return (
-            seat.player,
-            seat.chips,
-            seat.currentBet,
-            seat.isActive,
-            seat.isFolded,
-            seat.isAllIn
-        );
+        Seat storage seat = rooms[roomId].seats[seatIndex];
+        return (seat.player, seat.chips, seat.isActive);
     }
 
     function getPlayerRooms(
-        address _player
+        address player
     ) external view returns (bytes32[] memory) {
-        return playerRooms[_player];
+        return playerRooms[player];
     }
 
     function getActiveRooms() external view returns (bytes32[] memory) {
@@ -615,137 +521,75 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
     }
 
     function getCardState(
-        bytes32 _roomId
+        bytes32 roomId
     )
         external
         view
+        roomExists(roomId)
         returns (
             uint256 shuffleSeed,
-            uint8 cardsDealt,
-            uint8 communityRevealed,
-            bool cardsProcessed
+            uint8 cardsSubmitted,
+            bool cardsProcessed,
+            bool playersAllowed,
+            bool holeCardsAssigned,
+            uint8 activeSeatCount
         )
     {
-        CardState storage cs = cardStates[_roomId];
+        CardState storage cs = cardStates[roomId];
         return (
             cs.shuffleSeed,
-            cs.cardsDealt,
-            cs.communityRevealed,
-            cs.cardsProcessed
+            cs.cardsSubmitted,
+            cs.cardsProcessed,
+            cs.playersAllowed,
+            cs.holeCardsAssigned,
+            cs.activeSeatCount
         );
     }
 
     function estimateProcessCardsFee(
-        bytes32 _roomId
-    ) public view roomExists(_roomId) returns (uint256 ops, uint256 fee) {
-        uint256 opsCount = 15;
-
-        uint256 feePerOp = 0;
-        try inco.getFee() returns (uint256 feeValue) {
-            feePerOp = feeValue;
-        } catch {
-            feePerOp = 0;
-        }
-
-        return (opsCount, feePerOp * opsCount);
+        bytes32 roomId
+    ) external view roomExists(roomId) returns (uint256 ops, uint256 fee) {
+        uint256 feePerOp = _currentIncoFee();
+        return (15, feePerOp * 15);
     }
 
     function getHoleCards(
-        bytes32 _roomId,
-        uint8 _seatIndex
-    ) external view returns (euint256, euint256) {
-        return (
-            rooms[_roomId].seats[_seatIndex].holeCard1,
-            rooms[_roomId].seats[_seatIndex].holeCard2
-        );
+        bytes32 roomId,
+        uint8 seatIndex
+    ) external view roomExists(roomId) returns (euint256, euint256) {
+        Seat storage seat = rooms[roomId].seats[seatIndex];
+        return (seat.holeCard1, seat.holeCard2);
     }
 
     function getCommunityCard(
-        bytes32 _roomId,
-        uint8 _index
-    ) external view returns (euint256) {
-        require(_index < 5, "Invalid index");
-        return cardStates[_roomId].communityCards[_index];
+        bytes32 roomId,
+        uint8 index
+    ) external view roomExists(roomId) returns (euint256) {
+        if (index >= 5) revert InvalidSeat();
+        return cardStates[roomId].communityCards[index];
     }
 
-    // ============ SETTLEMENT ============
-
-    function settleGame(
-        bytes32 _roomId,
-        uint8 _winnerSeat,
-        uint256 _finalPot
-    ) external nonReentrant onlyBackend(_roomId) roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
-
-        require(room.state == GameState.ACTIVE, "Game not active");
-        require(_winnerSeat < room.maxPlayers, "Invalid seat");
-        require(room.seats[_winnerSeat].isActive, "Winner not active");
-        require(_finalPot <= room.pot, "Pot exceeded");
-
-        uint256 rake = (_finalPot * rakeFee) / 10000;
-        uint256 payout = _finalPot - rake;
-
-        room.pot -= _finalPot;
-        room.winner = room.seats[_winnerSeat].player;
-        room.state = GameState.FINISHED;
-        room.finishedAt = block.timestamp;
-
-        if (rake > 0) {
-            require(token.transfer(treasury, rake), "Rake transfer failed");
-            totalRakeCollected += rake;
-        }
-
-        require(token.transfer(room.winner, payout), "Payout failed");
-
-        emit WinnerDeclared(_roomId, room.winner, payout, rake);
+    function getTotalRakeCollected() external view returns (uint256) {
+        return totalRakeCollected;
     }
 
-    function closeRoom(bytes32 _roomId) external onlyBackend(_roomId) roomExists(_roomId) {
-        Room storage room = rooms[_roomId];
-
-        require(
-            room.state == GameState.FINISHED || room.state == GameState.CANCELLED,
-            "Room not closed"
-        );
-        require(room.pot == 0, "Pot not settled");
-
-        _removeFromActiveRooms(_roomId);
-        delete cardStates[_roomId];
-        delete rooms[_roomId];
-
-        emit RoomClosed(_roomId);
+    // ============ ADMIN ============
+    function setBackend(address newBackend) external onlyOwner {
+        if (newBackend == address(0)) revert InvalidAddress();
+        backend = newBackend;
+        emit BackendUpdated(newBackend);
     }
 
-    function cleanupPlayerRoom(address _player, bytes32 _roomId) external onlyBackend(_roomId) {
-        bytes32[] storage roomsForPlayer = playerRooms[_player];
-        for (uint256 i = 0; i < roomsForPlayer.length; i++) {
-            if (roomsForPlayer[i] == _roomId) {
-                roomsForPlayer[i] = roomsForPlayer[roomsForPlayer.length - 1];
-                roomsForPlayer.pop();
-                break;
-            }
-        }
+    function updateRakeFee(uint256 newRakeFee) external onlyOwner {
+        if (newRakeFee > 1000) revert RakeTooHigh(); // max 10%
+        rakeFee = newRakeFee;
+        emit RakeFeeUpdated(newRakeFee);
     }
 
-    // ============ ADMIN FUNCTIONS ============
-
-    function setBackend(
-        bytes32 _roomId,
-        address _backend
-    ) external onlyOwner roomExists(_roomId) {
-        rooms[_roomId].backend = _backend;
-    }
-
-    function updateRakeFee(uint256 _newRakeFee) external onlyOwner {
-        require(_newRakeFee <= 1000, "Rake fee too high"); // Max 10%
-        rakeFee = _newRakeFee;
-        emit RakeFeeUpdated(_newRakeFee);
-    }
-
-    function updateTreasury(address _newTreasury) external onlyOwner {
-        require(_newTreasury != address(0), "Invalid treasury address");
-        treasury = _newTreasury;
-        emit TreasuryUpdated(_newTreasury);
+    function updateTreasury(address newTreasury) external onlyOwner {
+        if (newTreasury == address(0)) revert InvalidAddress();
+        treasury = newTreasury;
+        emit TreasuryUpdated(newTreasury);
     }
 
     function pause() external onlyOwner {
@@ -756,20 +600,92 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         _unpause();
     }
 
-    function recoverTokens(address _token, uint256 _amount) external onlyOwner {
-        require(_token != address(0), "Invalid token address");
-        IERC20(_token).transfer(owner(), _amount);
+    function recoverTokens(address token_, uint256 amount) external onlyOwner {
+        if (token_ == address(0)) revert InvalidAddress();
+        IERC20(token_).safeTransfer(owner(), amount);
     }
 
-    function getTotalRakeCollected() external view returns (uint256) {
-        return totalRakeCollected;
+    // ============ INTERNAL ============
+    function _finalizeCards(
+        bytes32 roomId,
+        Room storage room,
+        CardState storage cs
+    ) internal {
+        cs.cardsProcessed = true;
+        if (room.state == GameState.ACTIVE) {
+            if (!cs.seatOrderSet) {
+                _captureSeatOrder(roomId, room, cs);
+            }
+            if (!cs.holeCardsAssigned) {
+                _assignHoleCards(roomId, room, cs);
+            }
+        }
+        emit CardsDealt(roomId, room.playerCount);
     }
 
-    // ============ INTERNAL FUNCTIONS ============
+    function _captureSeatOrder(
+        bytes32,
+        Room storage room,
+        CardState storage cs
+    ) internal {
+        if (cs.seatOrderSet) return;
 
-    function _removeFromActiveRooms(bytes32 _roomId) internal {
+        uint8 count = 0;
+        for (uint8 i = 0; i < room.maxPlayers; i++) {
+            if (room.seats[i].isActive) {
+                cs.seatOrder[count] = i;
+                count++;
+            }
+        }
+
+        cs.activeSeatCount = count;
+        cs.seatOrderSet = true;
+    }
+
+    function _assignHoleCards(
+        bytes32,
+        Room storage room,
+        CardState storage cs
+    ) internal {
+        if (!cs.cardsProcessed) revert CardsNotProcessed();
+        if (!cs.seatOrderSet) revert InvalidRoomState();
+        if (cs.holeCardsAssigned) return;
+
+        for (uint8 slot = 0; slot < cs.activeSeatCount; slot++) {
+            uint8 seatIndex = cs.seatOrder[slot];
+            Seat storage seat = room.seats[seatIndex];
+            if (!seat.isActive) continue;
+            uint8 cardBase = slot * 2;
+            seat.holeCard1 = cs.dealCards[cardBase];
+            seat.holeCard2 = cs.dealCards[cardBase + 1];
+        }
+
+        cs.holeCardsAssigned = true;
+    }
+
+    function _storeCard(
+        bytes32 roomId,
+        uint8 index,
+        bytes calldata ciphertext
+    ) internal {
+        CardState storage cs = cardStates[roomId];
+        uint16 bit = uint16(1 << index);
+        if (cs.submittedMask & bit != 0) revert CardAlreadySet();
+
+        euint256 handle = e.newEuint256(ciphertext, backend);
+        if (index < 10) {
+            cs.dealCards[index] = handle;
+        } else {
+            cs.communityCards[index - 10] = handle;
+        }
+
+        cs.submittedMask |= bit;
+        cs.cardsSubmitted += 1;
+    }
+
+    function _removeFromActiveRooms(bytes32 roomId) internal {
         for (uint256 i = 0; i < activeRoomIds.length; i++) {
-            if (activeRoomIds[i] == _roomId) {
+            if (activeRoomIds[i] == roomId) {
                 activeRoomIds[i] = activeRoomIds[activeRoomIds.length - 1];
                 activeRoomIds.pop();
                 break;
@@ -777,44 +693,24 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         }
     }
 
-    function _activePlayerCount(Room storage room) internal view returns (uint8) {
-        uint8 count = 0;
-        for (uint8 i = 0; i < room.maxPlayers; i++) {
-            if (room.seats[i].isActive) {
-                count++;
+    function _removePlayerRoom(address player, bytes32 roomId) internal {
+        bytes32[] storage roomsForPlayer = playerRooms[player];
+        for (uint256 i = 0; i < roomsForPlayer.length; i++) {
+            if (roomsForPlayer[i] == roomId) {
+                roomsForPlayer[i] = roomsForPlayer[roomsForPlayer.length - 1];
+                roomsForPlayer.pop();
+                break;
             }
         }
-        return count;
     }
 
-    function _storeCard(
-        bytes32 _roomId,
-        uint8 _index,
-        bytes calldata _ciphertext
-    ) internal {
-        CardState storage cs = cardStates[_roomId];
-
-        uint16 bit = uint16(1 << _index);
-        require(cs.submittedMask & bit == 0, "Card already set");
-
-        address backend = rooms[_roomId].backend;
-        if (backend == address(0)) backend = owner();
-
-        euint256 handle = e.newEuint256(_ciphertext, backend);
-
-        if (_index < 10) {
-            cs.dealCards[_index] = handle;
-            uint8 seatIndex = _index / 2;
-            if (_index % 2 == 0) {
-                rooms[_roomId].seats[seatIndex].holeCard1 = handle;
-            } else {
-                rooms[_roomId].seats[seatIndex].holeCard2 = handle;
-            }
-        } else {
-            cs.communityCards[_index - 10] = handle;
+    function _currentIncoFee() internal pure returns (uint256) {
+        uint256 feePerOp = 0;
+        try inco.getFee() returns (uint256 feeValue) {
+            feePerOp = feeValue;
+        } catch {
+            feePerOp = 0;
         }
-
-        cs.submittedMask |= bit;
-        cs.cardsSubmitted += 1;
+        return feePerOp;
     }
 }
