@@ -6,7 +6,8 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
-import {euint256, e, inco} from "@inco/lightning/Lib.sol";
+import {euint256, e, inco} from "@inco/lightning/src/Lib.sol";
+import {ePreview, elist} from "@inco/lightning-preview/src/Preview.Lib.sol";
 
 /**
  * @title PokerGame
@@ -320,7 +321,7 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         if (room.state != GameState.WAITING && room.state != GameState.ACTIVE) {
             revert InvalidRoomState();
         }
-        if (cs.cardsProcessed) revert CardsAlreadyProcessed();
+        if (cs.cardsProcessed || cs.cardsSubmitted != 0) revert CardsAlreadyProcessed();
 
         if (cs.shuffleSeed == 0) {
             cs.shuffleSeed = uint256(blockhash(block.number - 1));
@@ -352,7 +353,7 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         CardState storage cs = cardStates[roomId];
 
         if (room.state != GameState.ACTIVE) revert InvalidRoomState();
-        if (cs.cardsProcessed) revert CardsAlreadyProcessed();
+        if (cs.cardsProcessed || cs.cardsSubmitted != 0) revert CardsAlreadyProcessed();
 
         uint8[52] memory deck;
         for (uint8 i = 0; i < 52; i++) {
@@ -389,6 +390,46 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
             }
         }
 
+        cs.submittedMask = uint16((1 << 15) - 1);
+        cs.cardsSubmitted = 15;
+
+        _finalizeCards(roomId, room, cs);
+    }
+
+    /**
+     * @dev EList path: generate shuffled deck via Inco preview list primitives and
+     * deal first 15 encrypted cards (10 hole slots + 5 community).
+     */
+    function processOnchainShuffleDealEList(
+        bytes32 roomId
+    ) external payable nonReentrant onlyBackend roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        CardState storage cs = cardStates[roomId];
+
+        if (room.state != GameState.ACTIVE) revert InvalidRoomState();
+        if (cs.cardsProcessed || cs.cardsSubmitted != 0) revert CardsAlreadyProcessed();
+
+        uint256 feePerOp = _currentIncoFee();
+        if (feePerOp > 0 && msg.value < feePerOp) {
+            revert InsufficientFee();
+        }
+
+        elist shuffledDeck = ePreview.shuffledRange(0, 52);
+
+        // Allow contract/backend access to list handle for downstream get operations.
+        inco.allow(elist.unwrap(shuffledDeck), address(this));
+        inco.allow(elist.unwrap(shuffledDeck), backend);
+
+        for (uint8 k = 0; k < 15; k++) {
+            euint256 encCard = ePreview.getEuint256(shuffledDeck, k);
+            if (k < 10) {
+                cs.dealCards[k] = encCard;
+            } else {
+                cs.communityCards[k - 10] = encCard;
+            }
+        }
+
+        cs.shuffleSeed = uint256(blockhash(block.number - 1));
         cs.submittedMask = uint16((1 << 15) - 1);
         cs.cardsSubmitted = 15;
 

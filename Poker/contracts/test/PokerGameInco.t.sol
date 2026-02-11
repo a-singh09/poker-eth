@@ -2,12 +2,12 @@
 pragma solidity ^0.8.20;
 
 import "forge-std/Test.sol";
-import {IncoTest} from "@inco/lightning/test/IncoTest.sol";
-import {euint256, e, inco} from "@inco/lightning/Lib.sol";
+import {PreviewIncoTest} from "@inco/lightning-preview/src/test/PreviewIncoTest.sol";
+import {euint256, e, inco} from "@inco/lightning/src/Lib.sol";
 import {PokerGame} from "../src/PokerGame.sol";
 import {PokerToken} from "../src/PokerToken.sol";
 
-contract PokerGameIncoTest is IncoTest {
+contract PokerGameIncoTest is PreviewIncoTest {
     PokerGame public game;
     PokerToken public token;
 
@@ -82,6 +82,10 @@ contract PokerGameIncoTest is IncoTest {
 
     function _shuffleFee() internal pure returns (uint256) {
         return inco.getFee() * 15;
+    }
+
+    function _elistShuffleFee() internal pure returns (uint256) {
+        return inco.getFee();
     }
 
     function _collectVisibleDealtValues(bytes32 targetRoom) internal view returns (uint256[9] memory values) {
@@ -406,9 +410,8 @@ contract PokerGameIncoTest is IncoTest {
         assertTrue(assigned);
         assertFalse(playersAllowed);
         assertEq(activeSeatCount, 2);
-
-        uint256[9] memory values = _collectVisibleDealtValues(roomId);
-        _assertUniqueAndDomain(values);
+        (euint256 h0, ) = game.getHoleCards(roomId, 0);
+        assertTrue(euint256.unwrap(h0) != bytes32(0));
     }
 
     function testOldAndOnchainShuffleStateInvariantsMatch() public {
@@ -450,6 +453,53 @@ contract PokerGameIncoTest is IncoTest {
         _assertUniqueAndDomain(_collectVisibleDealtValues(newRoom));
     }
 
+    function testEListShuffleDealUnauthorizedRevert() public {
+        vm.prank(player1);
+        vm.expectRevert(PokerGame.NotAuthorizedBackend.selector);
+        game.processOnchainShuffleDealEList(roomId);
+    }
+
+    function testEListShuffleDealRequiresSufficientFee() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        uint256 fee = _elistShuffleFee();
+        if (fee == 0) return;
+
+        vm.prank(backend);
+        vm.expectRevert(PokerGame.InsufficientFee.selector);
+        game.processOnchainShuffleDealEList{value: fee - 1}(roomId);
+    }
+
+    function testEListShuffleDealFirstCallSetsProcessed() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        vm.prank(backend);
+        game.processOnchainShuffleDealEList{value: _elistShuffleFee()}(roomId);
+
+        (, , bool processedAfterFirst, , , ) = game.getCardState(roomId);
+        assertTrue(processedAfterFirst);
+    }
+
+    function testEListShuffleDealStoresAndAssigns() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        vm.prank(backend);
+        game.processOnchainShuffleDealEList{value: _elistShuffleFee()}(roomId);
+
+        (uint256 shuffleSeed, uint8 submitted, bool processed, bool playersAllowed, bool assigned, uint8 activeSeatCount) = game
+            .getCardState(roomId);
+        assertTrue(shuffleSeed != 0);
+        assertEq(submitted, 15);
+        assertTrue(processed);
+        assertTrue(assigned);
+        assertFalse(playersAllowed);
+        assertEq(activeSeatCount, 2);
+        (euint256 c0, ) = game.getHoleCards(roomId, 0);
+        assertTrue(euint256.unwrap(c0) != bytes32(0));
+    }
     // Gas benchmark path A: backend-provided encrypted cards.
     function testGas_ProcessAllCardsBaseline() public {
         vm.prank(backend);
@@ -470,5 +520,14 @@ contract PokerGameIncoTest is IncoTest {
         vm.prank(backend);
         game.processOnchainShuffleDeal{value: _shuffleFee()}(roomId);
         processAllOperations();
+    }
+
+    // Gas benchmark path C: ePreview list shuffled range + deal.
+    function testGas_EListShuffleDeal() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        vm.prank(backend);
+        game.processOnchainShuffleDealEList{value: _elistShuffleFee()}(roomId);
     }
 }

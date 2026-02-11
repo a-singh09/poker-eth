@@ -1,4 +1,6 @@
+@inco/lightning/src/=node_modules/@inco/lightning/src/
 @inco/lightning/=node_modules/@inco/lightning/src/
+@inco/lightning-preview/=lib/inco-lightning-preview/package/
 @openzeppelin/contracts/=node_modules/@openzeppelin/contracts/
 @openzeppelin/contracts-upgradeable/=node_modules/@openzeppelin/contracts-upgradeable/
 forge-std/=lib/forge-std/src/
