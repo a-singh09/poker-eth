@@ -81,7 +81,7 @@ contract PokerGameIncoTest is IncoTest {
     }
 
     function _shuffleFee() internal pure returns (uint256) {
-        return inco.getFee() * 51;
+        return inco.getFee() * 15;
     }
 
     function _collectVisibleDealtValues(bytes32 targetRoom) internal view returns (uint256[9] memory values) {
@@ -105,6 +105,36 @@ contract PokerGameIncoTest is IncoTest {
                 assertTrue(values[i] != values[j], "duplicate dealt card");
             }
         }
+    }
+
+    function _logEncryptedHandles(bytes32 targetRoom, string memory stage) internal {
+        (euint256 s0c0, euint256 s0c1) = game.getHoleCards(targetRoom, 0);
+        (euint256 s1c0, euint256 s1c1) = game.getHoleCards(targetRoom, 1);
+
+        emit log_string(stage);
+        emit log_named_bytes32("seat0_card0_handle", euint256.unwrap(s0c0));
+        emit log_named_bytes32("seat0_card1_handle", euint256.unwrap(s0c1));
+        emit log_named_bytes32("seat1_card0_handle", euint256.unwrap(s1c0));
+        emit log_named_bytes32("seat1_card1_handle", euint256.unwrap(s1c1));
+
+        for (uint8 i = 0; i < 5; i++) {
+            emit log_named_bytes32("community_handle", euint256.unwrap(game.getCommunityCard(targetRoom, i)));
+        }
+    }
+
+    function _logDecryptedValues(bytes32 targetRoom, string memory stage) internal {
+        uint256[9] memory vals = _collectVisibleDealtValues(targetRoom);
+
+        emit log_string(stage);
+        emit log_named_uint("seat0_card0", vals[0]);
+        emit log_named_uint("seat0_card1", vals[1]);
+        emit log_named_uint("seat1_card0", vals[2]);
+        emit log_named_uint("seat1_card1", vals[3]);
+        emit log_named_uint("community0", vals[4]);
+        emit log_named_uint("community1", vals[5]);
+        emit log_named_uint("community2", vals[6]);
+        emit log_named_uint("community3", vals[7]);
+        emit log_named_uint("community4", vals[8]);
     }
 
     function testCreateRoomAutoJoinCreatorEscrow() public {
@@ -338,6 +368,25 @@ contract PokerGameIncoTest is IncoTest {
         vm.prank(backend);
         vm.expectRevert(PokerGame.CardsAlreadyProcessed.selector);
         game.processOnchainShuffleDeal{value: fee}(roomId);
+    }
+
+    function testLogOnchainShuffleHandlesAndDecryptedValues() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        vm.prank(backend);
+        game.processOnchainShuffleDeal{value: _shuffleFee()}(roomId);
+        processAllOperations();
+
+        _logEncryptedHandles(roomId, "after_shuffle_encrypted_handles");
+
+        vm.prank(backend);
+        game.allowPlayersHoleCards(roomId, 0);
+        vm.prank(backend);
+        game.revealCommunity(roomId);
+        processAllOperations();
+
+        _logDecryptedValues(roomId, "after_reveal_decrypted_values");
     }
 
     function testOnchainShuffleDealStoresAndAssigns() public {

@@ -339,8 +339,8 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @dev V2 spike: shuffle a 52-card deck on-chain and deal first 15 cards.
-     * This removes backend ciphertext submission from the dealing step.
+     * @dev V2 spike: perform a partial on-chain shuffle and deal first 15 cards.
+     * This removes backend ciphertext submission from the dealing step and uses 15 random draws.
      *
      * NOTE: randomness here is pseudo-random (block-derived) and intended only
      * for architecture/gas experimentation in this version.
@@ -360,23 +360,25 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         }
 
         uint256 feePerOp = _currentIncoFee();
-        uint256 randOps = 51;
+        uint256 randOps = 15;
         if (feePerOp > 0 && msg.value < feePerOp * randOps) {
             revert InsufficientFee();
         }
-
-        uint256 seed = uint256(blockhash(block.number - 1));
-
-        // Use Inco randomness as entropy source for swap indexes.
-        for (uint256 i = 51; i > 0; i--) {
-            euint256 r = e.randBounded(i + 1);
-            uint256 j = uint256(keccak256(abi.encodePacked(seed, euint256.unwrap(r), i))) % (i + 1);
+        // Partial Fisher-Yates: randomize only the first 15 positions we deal.
+        // NOTE: Inco returns encrypted values (handles), so we cannot branch on
+        // plaintext randomness directly in Solidity. We derive swap offsets from
+        // the Inco random handle itself and avoid blockhash-based entropy mixing.
+        for (uint256 i = 0; i < randOps; i++) {
+            uint256 remaining = 52 - i;
+            euint256 r = e.randBounded(remaining);
+            uint256 offset = uint256(euint256.unwrap(r)) % remaining;
+            uint256 j = i + offset;
             uint8 tmp2 = deck[i];
             deck[i] = deck[j];
             deck[j] = tmp2;
-            seed = uint256(keccak256(abi.encodePacked(seed, j, i)));
         }
-        cs.shuffleSeed = seed;
+
+        cs.shuffleSeed = uint256(blockhash(block.number - 1));
 
         for (uint8 k = 0; k < 15; k++) {
             euint256 encCard = e.asEuint256(uint256(deck[k]));
