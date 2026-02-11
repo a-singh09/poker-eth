@@ -309,47 +309,6 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         emit GameStarted(roomId, room.pot, room.playerCount);
     }
 
-    /**
-     * @dev Process encrypted cards in batches of 2 cards.
-     * Total cards expected: 15 (10 hole-card slots + 5 community cards).
-     */
-    function processCardsBatch(
-        bytes32 roomId,
-        uint8 batchIndex,
-        bytes calldata card0,
-        bytes calldata card1
-    ) external payable nonReentrant onlyBackend roomExists(roomId) {
-        Room storage room = rooms[roomId];
-        CardState storage cs = cardStates[roomId];
-
-        if (room.state != GameState.WAITING && room.state != GameState.ACTIVE) {
-            revert InvalidRoomState();
-        }
-        if (cs.cardsProcessed) revert CardsAlreadyProcessed();
-        if (batchIndex >= 8) revert InvalidBatch();
-
-        if (cs.shuffleSeed == 0) {
-            cs.shuffleSeed = uint256(blockhash(block.number - 1));
-        }
-
-        uint8 idx0 = batchIndex * 2;
-        uint8 idx1 = idx0 + 1;
-        uint8 cardsInBatch = 0;
-        if (idx0 < 15) cardsInBatch++;
-        if (idx1 < 15) cardsInBatch++;
-
-        uint256 feePerOp = _currentIncoFee();
-        if (feePerOp > 0 && msg.value < feePerOp * cardsInBatch) {
-            revert InsufficientFee();
-        }
-
-        if (idx0 < 15) _storeCard(roomId, idx0, card0);
-        if (idx1 < 15) _storeCard(roomId, idx1, card1);
-
-        if (cs.cardsSubmitted == 15) {
-            _finalizeCards(roomId, room, cs);
-        }
-    }
 
     function processAllCards(
         bytes32 roomId,
@@ -375,6 +334,61 @@ contract PokerGame is Ownable, ReentrancyGuard, Pausable {
         for (uint8 i = 0; i < 15; i++) {
             _storeCard(roomId, i, cards[i]);
         }
+
+        _finalizeCards(roomId, room, cs);
+    }
+
+    /**
+     * @dev V2 spike: shuffle a 52-card deck on-chain and deal first 15 cards.
+     * This removes backend ciphertext submission from the dealing step.
+     *
+     * NOTE: randomness here is pseudo-random (block-derived) and intended only
+     * for architecture/gas experimentation in this version.
+     */
+    function processOnchainShuffleDeal(
+        bytes32 roomId
+    ) external payable nonReentrant onlyBackend roomExists(roomId) {
+        Room storage room = rooms[roomId];
+        CardState storage cs = cardStates[roomId];
+
+        if (room.state != GameState.ACTIVE) revert InvalidRoomState();
+        if (cs.cardsProcessed) revert CardsAlreadyProcessed();
+
+        uint8[52] memory deck;
+        for (uint8 i = 0; i < 52; i++) {
+            deck[i] = i;
+        }
+
+        uint256 feePerOp = _currentIncoFee();
+        uint256 randOps = 51;
+        if (feePerOp > 0 && msg.value < feePerOp * randOps) {
+            revert InsufficientFee();
+        }
+
+        uint256 seed = uint256(blockhash(block.number - 1));
+
+        // Use Inco randomness as entropy source for swap indexes.
+        for (uint256 i = 51; i > 0; i--) {
+            euint256 r = e.randBounded(i + 1);
+            uint256 j = uint256(keccak256(abi.encodePacked(seed, euint256.unwrap(r), i))) % (i + 1);
+            uint8 tmp2 = deck[i];
+            deck[i] = deck[j];
+            deck[j] = tmp2;
+            seed = uint256(keccak256(abi.encodePacked(seed, j, i)));
+        }
+        cs.shuffleSeed = seed;
+
+        for (uint8 k = 0; k < 15; k++) {
+            euint256 encCard = e.asEuint256(uint256(deck[k]));
+            if (k < 10) {
+                cs.dealCards[k] = encCard;
+            } else {
+                cs.communityCards[k - 10] = encCard;
+            }
+        }
+
+        cs.submittedMask = uint16((1 << 15) - 1);
+        cs.cardsSubmitted = 15;
 
         _finalizeCards(roomId, room, cs);
     }

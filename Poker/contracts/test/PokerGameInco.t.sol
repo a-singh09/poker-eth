@@ -80,6 +80,33 @@ contract PokerGameIncoTest is IncoTest {
         return false;
     }
 
+    function _shuffleFee() internal pure returns (uint256) {
+        return inco.getFee() * 51;
+    }
+
+    function _collectVisibleDealtValues(bytes32 targetRoom) internal view returns (uint256[9] memory values) {
+        (euint256 c0, euint256 c1) = game.getHoleCards(targetRoom, 0);
+        (euint256 c2, euint256 c3) = game.getHoleCards(targetRoom, 1);
+
+        values[0] = getUint256Value(c0);
+        values[1] = getUint256Value(c1);
+        values[2] = getUint256Value(c2);
+        values[3] = getUint256Value(c3);
+
+        for (uint8 i = 0; i < 5; i++) {
+            values[4 + i] = getUint256Value(game.getCommunityCard(targetRoom, i));
+        }
+    }
+
+    function _assertUniqueAndDomain(uint256[9] memory values) internal pure {
+        for (uint8 i = 0; i < 9; i++) {
+            assertLt(values[i], 52);
+            for (uint8 j = i + 1; j < 9; j++) {
+                assertTrue(values[i] != values[j], "duplicate dealt card");
+            }
+        }
+    }
+
     function testCreateRoomAutoJoinCreatorEscrow() public {
         uint256 contractBefore = token.balanceOf(address(game));
 
@@ -164,30 +191,6 @@ contract PokerGameIncoTest is IncoTest {
         vm.prank(backend);
         vm.expectRevert(PokerGame.CardsAlreadyProcessed.selector);
         game.processAllCards{value: fee}(roomId, cards);
-    }
-
-    function testProcessCardsBatchEightBatches() public {
-        bytes32 sparseRoom = _createSparseRoom();
-        vm.prank(backend);
-        game.startGame(sparseRoom);
-
-        bytes[15] memory cards = _buildEncryptedCards(1000);
-        uint256 feePerOp = inco.getFee();
-        for (uint8 batch = 0; batch < 8; batch++) {
-            uint8 idx0 = batch * 2;
-            uint8 idx1 = idx0 + 1;
-            bytes memory c0 = cards[idx0];
-            bytes memory c1 = idx1 < 15 ? cards[idx1] : cards[0];
-            vm.prank(backend);
-            game.processCardsBatch{value: feePerOp * 2}(sparseRoom, batch, c0, c1);
-        }
-
-        (, uint8 submitted, bool processed, , bool assigned, uint8 activeSeatCount) = game
-            .getCardState(sparseRoom);
-        assertEq(submitted, 15);
-        assertTrue(processed);
-        assertTrue(assigned);
-        assertEq(activeSeatCount, 3);
     }
 
     function testSparseSeatAssignmentDeterministic() public {
@@ -290,5 +293,88 @@ contract PokerGameIncoTest is IncoTest {
         vm.prank(player1);
         vm.expectRevert(PokerGame.NotAuthorizedBackend.selector);
         game.processAllCards(roomId, cards);
+    }
+
+    function testOnchainShuffleDealStoresAndAssigns() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        uint256 fee = _shuffleFee();
+        vm.prank(backend);
+        game.processOnchainShuffleDeal{value: fee}(roomId);
+        processAllOperations();
+
+        (uint256 shuffleSeed, uint8 submitted, bool processed, bool playersAllowed, bool assigned, uint8 activeSeatCount) = game
+            .getCardState(roomId);
+        assertTrue(shuffleSeed != 0);
+        assertEq(submitted, 15);
+        assertTrue(processed);
+        assertTrue(assigned);
+        assertFalse(playersAllowed);
+        assertEq(activeSeatCount, 2);
+
+        uint256[9] memory values = _collectVisibleDealtValues(roomId);
+        _assertUniqueAndDomain(values);
+    }
+
+    function testOldAndOnchainShuffleStateInvariantsMatch() public {
+        vm.prank(player1);
+        bytes32 oldRoom = game.createRoom(10, 100, 5, 5, 100);
+        vm.prank(player2);
+        game.joinRoom(oldRoom, 1, 100);
+
+        vm.prank(player1);
+        bytes32 newRoom = game.createRoom(10, 100, 5, 5, 100);
+        vm.prank(player2);
+        game.joinRoom(newRoom, 1, 100);
+
+        vm.prank(backend);
+        game.startGame(oldRoom);
+        vm.prank(backend);
+        game.startGame(newRoom);
+
+        bytes[15] memory cards = _buildEncryptedCards(9000);
+        vm.prank(backend);
+        game.processAllCards{value: inco.getFee() * 15}(oldRoom, cards);
+
+        vm.prank(backend);
+        game.processOnchainShuffleDeal{value: _shuffleFee()}(newRoom);
+        processAllOperations();
+
+        (uint256 s1, uint8 sub1, bool proc1, bool allowed1, bool assigned1, uint8 active1) = game.getCardState(oldRoom);
+        (uint256 s2, uint8 sub2, bool proc2, bool allowed2, bool assigned2, uint8 active2) = game.getCardState(newRoom);
+
+        assertTrue(s1 != 0);
+        assertTrue(s2 != 0);
+        assertEq(sub1, 15);
+        assertEq(sub2, 15);
+        assertEq(proc1, proc2);
+        assertEq(allowed1, allowed2);
+        assertEq(assigned1, assigned2);
+        assertEq(active1, active2);
+
+        _assertUniqueAndDomain(_collectVisibleDealtValues(newRoom));
+    }
+
+    // Gas benchmark path A: backend-provided encrypted cards.
+    function testGas_ProcessAllCardsBaseline() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        bytes[15] memory cards = _buildEncryptedCards(7000);
+        uint256 fee = inco.getFee() * 15;
+        vm.prank(backend);
+        game.processAllCards{value: fee}(roomId, cards);
+        processAllOperations();
+    }
+
+    // Gas benchmark path B: on-chain shuffle + deal.
+    function testGas_OnchainShuffleDeal() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        vm.prank(backend);
+        game.processOnchainShuffleDeal{value: _shuffleFee()}(roomId);
+        processAllOperations();
     }
 }
