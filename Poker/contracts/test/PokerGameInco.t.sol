@@ -193,6 +193,19 @@ contract PokerGameIncoTest is IncoTest {
         game.processAllCards{value: fee}(roomId, cards);
     }
 
+    function testProcessAllCardsCardDomainAndUniqueness() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        bytes[15] memory cards = _buildEncryptedCards(0);
+        uint256 fee = inco.getFee() * 15;
+        vm.prank(backend);
+        game.processAllCards{value: fee}(roomId, cards);
+        processAllOperations();
+
+        _assertUniqueAndDomain(_collectVisibleDealtValues(roomId));
+    }
+
     function testSparseSeatAssignmentDeterministic() public {
         bytes32 sparseRoom = _createSparseRoom();
         _startAndDeal(sparseRoom, 0);
@@ -293,6 +306,38 @@ contract PokerGameIncoTest is IncoTest {
         vm.prank(player1);
         vm.expectRevert(PokerGame.NotAuthorizedBackend.selector);
         game.processAllCards(roomId, cards);
+    }
+
+    function testOnchainShuffleDealUnauthorizedRevert() public {
+        vm.prank(player1);
+        vm.expectRevert(PokerGame.NotAuthorizedBackend.selector);
+        game.processOnchainShuffleDeal(roomId);
+    }
+
+    function testOnchainShuffleDealRequiresSufficientFee() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        uint256 fee = _shuffleFee();
+        if (fee == 0) return;
+
+        vm.prank(backend);
+        vm.expectRevert(PokerGame.InsufficientFee.selector);
+        game.processOnchainShuffleDeal{value: fee - 1}(roomId);
+    }
+
+    function testOnchainShuffleDealRejectsRepeat() public {
+        vm.prank(backend);
+        game.startGame(roomId);
+
+        uint256 fee = _shuffleFee();
+        vm.prank(backend);
+        game.processOnchainShuffleDeal{value: fee}(roomId);
+        processAllOperations();
+
+        vm.prank(backend);
+        vm.expectRevert(PokerGame.CardsAlreadyProcessed.selector);
+        game.processOnchainShuffleDeal{value: fee}(roomId);
     }
 
     function testOnchainShuffleDealStoresAndAssigns() public {
