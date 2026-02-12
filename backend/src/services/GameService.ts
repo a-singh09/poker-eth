@@ -26,8 +26,10 @@ class GameServiceClass {
     hostWalletAddress?: string,
     hostSeatAddress?: string,
     gameAddress?: string,
+    roomId?: string,
   ): { gameId: string; inviteCode: string } {
-    const gameId = uuidv4();
+    // Use provided roomId for on-chain games, otherwise generate UUID
+    const gameId = roomId || uuidv4();
     const inviteCode = this.generateInviteCode();
 
     const host: Player = {
@@ -54,6 +56,7 @@ class GameServiceClass {
       settings,
       players: [host],
       gameAddress,
+      roomId, // Store the on-chain roomId
       deck: [],
       communityCards: [],
       pot: 0,
@@ -220,7 +223,30 @@ class GameServiceClass {
     }
 
     game.status = "playing";
-    this.startNewHand(game);
+    // Note: startNewHand is now async, but we'll handle it in the caller
+    return { success: true, game };
+  }
+
+  async startGameAsync(
+    gameId: string,
+    playerId: string,
+  ): Promise<{ success: boolean; error?: string; game?: GameState }> {
+    const game = this.games.get(gameId);
+
+    if (!game) {
+      return { success: false, error: "GAME_NOT_FOUND" };
+    }
+
+    if (game.hostId !== playerId) {
+      return { success: false, error: "NOT_HOST" };
+    }
+
+    if (game.players.length < 2) {
+      return { success: false, error: "MIN_PLAYERS_NOT_MET" };
+    }
+
+    game.status = "playing";
+    await this.startNewHand(game);
 
     return { success: true, game };
   }
@@ -245,7 +271,7 @@ class GameServiceClass {
     return { success: true, game };
   }
 
-  private startNewHand(game: GameState): void {
+  private async startNewHand(game: GameState): Promise<void> {
     // Reset player states
     for (const player of game.players) {
       player.cards = [];
@@ -293,14 +319,113 @@ class GameServiceClass {
     this.postBlind(game, game.bigBlindIndex, game.settings.bigBlind);
     game.currentBet = game.settings.bigBlind;
 
-    // On-chain cards only: defer hole cards to player decryption
-    game.deck = [];
+    // Generate and deal cards automatically
+    await this.dealCards(game);
 
     // Set first player to act (left of big blind)
     game.currentPlayerIndex = this.getNextActivePlayerIndex(
       game,
       game.bigBlindIndex,
     );
+  }
+
+  private async dealCards(game: GameState): Promise<void> {
+    try {
+      // Try to use proof system if available
+      const { logic } = await import("./Logic");
+      const seed = Date.now().toString() + Math.random().toString();
+      const cardValues = await logic.get_table_cards(game.id, seed);
+
+      // Deal 2 hole cards to each player
+      let cardIndex = 0;
+      for (const player of game.players) {
+        if (cardIndex + 1 < cardValues.length) {
+          player.cards = [
+            this.valueToCard(cardValues[cardIndex]),
+            this.valueToCard(cardValues[cardIndex + 1]),
+          ];
+          cardIndex += 2;
+        }
+      }
+
+      // Store community cards for later reveal (last 5 cards)
+      const communityCardValues = cardValues.slice(-5);
+      this.onchainCommunityCards.set(
+        game.id,
+        communityCardValues.map((v) => this.valueToCard(v)),
+      );
+
+      console.log(`[GameService] Cards dealt for game ${game.id} using proof system`);
+    } catch (error) {
+      console.warn("[GameService] Proof system unavailable, using fallback shuffling:", error);
+      // Fallback: Simple Fisher-Yates shuffle
+      this.dealCardsFallback(game);
+    }
+  }
+
+  private dealCardsFallback(game: GameState): void {
+    // Create a standard deck of 52 cards
+    const deck: number[] = [];
+    for (let i = 0; i < 52; i++) {
+      deck.push(i);
+    }
+
+    // Fisher-Yates shuffle
+    for (let i = deck.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [deck[i], deck[j]] = [deck[j], deck[i]];
+    }
+
+    // Deal 2 hole cards to each player
+    let cardIndex = 0;
+    for (const player of game.players) {
+      if (cardIndex + 1 < deck.length) {
+        player.cards = [
+          this.valueToCard(deck[cardIndex]),
+          this.valueToCard(deck[cardIndex + 1]),
+        ];
+        cardIndex += 2;
+      }
+    }
+
+    // Store community cards for later reveal (next 5 cards)
+    const communityCardValues = deck.slice(cardIndex, cardIndex + 5);
+    this.onchainCommunityCards.set(
+      game.id,
+      communityCardValues.map((v) => this.valueToCard(v)),
+    );
+
+    console.log(`[GameService] Cards dealt for game ${game.id} using fallback shuffling`);
+  }
+
+  private valueToCard(value: number): import("../../../shared/types").Card {
+    const cardIndex = value % 52;
+    const rankIndex = cardIndex % 13;
+    const suitIndex = Math.floor(cardIndex / 13);
+
+    const ranks: import("../../../shared/types").Card["rank"][] = [
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "J",
+      "Q",
+      "K",
+      "A",
+    ];
+    const suits: import("../../../shared/types").Card["suit"][] = [
+      "hearts",
+      "diamonds",
+      "clubs",
+      "spades",
+    ];
+
+    return { rank: ranks[rankIndex], suit: suits[suitIndex] };
   }
 
   private postBlind(
@@ -543,7 +668,11 @@ class GameServiceClass {
     if (game.communityCards.length < 5 && nonFoldedPlayers.length > 1) {
       console.warn(
         "[GameService] Showdown requested before community cards are ready",
-        { gameId: game.id, round: game.round, communityCount: game.communityCards.length },
+        {
+          gameId: game.id,
+          round: game.round,
+          communityCount: game.communityCards.length,
+        },
       );
       return { handComplete: false, winners: [] };
     }
@@ -583,10 +712,10 @@ class GameServiceClass {
         );
 
         if (winnerResults.length === 0) {
-          console.warn(
-            "[GameService] Showdown has no eligible hands",
-            { gameId: game.id, eligiblePlayers: eligiblePlayers.length },
-          );
+          console.warn("[GameService] Showdown has no eligible hands", {
+            gameId: game.id,
+            eligiblePlayers: eligiblePlayers.length,
+          });
           return { handComplete: false, winners: [] };
         }
 
@@ -673,9 +802,9 @@ class GameServiceClass {
       game.status = "finished";
     } else {
       // Start new hand after a delay (handled by websocket)
-      setTimeout(() => {
+      setTimeout(async () => {
         if (game.status === "playing") {
-          this.startNewHand(game);
+          await this.startNewHand(game);
         }
       }, 5000);
     }

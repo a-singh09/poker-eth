@@ -37,10 +37,15 @@ export function setupWebSocket(io: GameServer): void {
 
       socket.join(gameId);
 
-      const joinedPlayer = result.game!.players.find((p) => p.id === player.id)!;
+      const joinedPlayer = result.game!.players.find(
+        (p) => p.id === player.id,
+      )!;
       socket.to(gameId).emit("player_joined", joinedPlayer);
 
-      const gameState = GameService.getGameStateForPlayer(result.game!, player.id);
+      const gameState = GameService.getGameStateForPlayer(
+        result.game!,
+        player.id,
+      );
       socket.emit("game_state", gameState);
     });
 
@@ -57,7 +62,7 @@ export function setupWebSocket(io: GameServer): void {
       }
     });
 
-    socket.on("start_game", ({ gameId }) => {
+    socket.on("start_game", async ({ gameId }) => {
       const playerId = socketToPlayer.get(socket.id);
       if (!playerId) return;
 
@@ -70,7 +75,8 @@ export function setupWebSocket(io: GameServer): void {
         return;
       }
 
-      const result = GameService.startGame(gameId, playerId);
+      // Start game and automatically deal cards
+      const result = await GameService.startGameAsync(gameId, playerId);
       if (!result.success) {
         socket.emit("error", {
           message: result.error || "Failed to start game",
@@ -82,7 +88,10 @@ export function setupWebSocket(io: GameServer): void {
       for (const player of result.game!.players) {
         const playerSocketId = playerToSocket.get(player.id);
         if (playerSocketId) {
-          const playerState = GameService.getGameStateForPlayer(result.game!, player.id);
+          const playerState = GameService.getGameStateForPlayer(
+            result.game!,
+            player.id,
+          );
           io.to(playerSocketId).emit("game_started", playerState);
         }
       }
@@ -97,25 +106,13 @@ export function setupWebSocket(io: GameServer): void {
       });
     });
 
-    socket.on("request_initial_hands", ({ gameId }) => {
-      io.to(socket.id).emit("hand_reveal_ready", { gameId });
-    });
-
-    socket.on("request_reveal_community", ({ gameId }) => {
-      io.to(gameId).emit("community_ready", { gameId });
-      const game = GameService.getGame(gameId);
-      if (game) {
-        io.to(gameId).emit("game_state", game);
-      }
-    });
-
     socket.on("submit_hole_cards", ({ gameId, cards }) => {
       const playerId = socketToPlayer.get(socket.id);
       if (!playerId) return;
       GameService.setPlayerCards(gameId, playerId, cards);
     });
 
-    socket.on("player_action", ({ gameId, action }) => {
+    socket.on("player_action", async ({ gameId, action }) => {
       const playerId = socketToPlayer.get(socket.id);
       if (!playerId) return;
 
@@ -153,6 +150,7 @@ export function setupWebSocket(io: GameServer): void {
           showdown,
         });
 
+        // On-chain transactions now handled by frontend
         if (game.status === "finished") {
           const finalStandings = game.players
             .sort((a, b) => b.chips - a.chips)
@@ -170,13 +168,20 @@ export function setupWebSocket(io: GameServer): void {
               for (const p of updatedGame.players) {
                 const pSocketId = playerToSocket.get(p.id);
                 if (pSocketId) {
-                  const pState = GameService.getGameStateForPlayer(updatedGame, p.id);
+                  const pState = GameService.getGameStateForPlayer(
+                    updatedGame,
+                    p.id,
+                  );
                   io.to(pSocketId).emit("game_state", pState);
                 }
               }
 
-              const currentPlayer = updatedGame.players[updatedGame.currentPlayerIndex];
-              const validActions = GameService.getValidActions(updatedGame, currentPlayer);
+              const currentPlayer =
+                updatedGame.players[updatedGame.currentPlayerIndex];
+              const validActions = GameService.getValidActions(
+                updatedGame,
+                currentPlayer,
+              );
               io.to(gameId).emit("player_turn", {
                 playerId: currentPlayer.id,
                 timeRemaining: updatedGame.settings.turnTimeSeconds,
@@ -238,7 +243,10 @@ export function setupWebSocket(io: GameServer): void {
 
       socket.join(gameId);
 
-      const gameState = GameService.getGameStateForPlayer(result.game!, playerId);
+      const gameState = GameService.getGameStateForPlayer(
+        result.game!,
+        playerId,
+      );
       socket.emit("game_state", gameState);
     });
 

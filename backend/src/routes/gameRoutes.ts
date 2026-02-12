@@ -13,6 +13,8 @@ router.post("/games", async (req: Request, res: Response) => {
     settings,
     hostWalletAddress,
     hostSeatAddress,
+    roomId,
+    gameAddress,
   } = req.body as CreateGameRequest;
 
   if (!hostId || !hostName || !name || !settings) {
@@ -26,6 +28,8 @@ router.post("/games", async (req: Request, res: Response) => {
     settings,
     hostWalletAddress,
     hostSeatAddress,
+    gameAddress,
+    roomId, // Pass roomId to use as gameId for on-chain games
   );
 
   res.status(201).json({

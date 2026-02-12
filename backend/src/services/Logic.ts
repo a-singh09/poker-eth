@@ -1,9 +1,4 @@
 import { Field, fisher_yates_shuffle, merkle_root } from "./circuitry/codegen";
-import {
-  request_randomess,
-  post_cards,
-  get_community_cards,
-} from "./OnchainActions";
 import { toField } from "./proof-system/proof-generation/input_adapter";
 import {
   ProofManager,
@@ -23,7 +18,6 @@ import {
   VerificationSummary,
   CircuitId,
 } from "./proof-system/types";
-import { Signature } from "@solana/kit";
 
 export class Logic {
   private readonly proofManager: ProofManager;
@@ -53,8 +47,10 @@ export class Logic {
     try {
       await this.prove_shuffled_deck(roundId, seed, root, chosen_cards);
     } catch (error) {
-      console.warn("[Logic] Proof generation failed (non-blocking):",
-        error instanceof Error ? error.message : error);
+      console.warn(
+        "[Logic] Proof generation failed (non-blocking):",
+        error instanceof Error ? error.message : error,
+      );
     }
 
     let table_cards: number[] = [];

@@ -90,6 +90,8 @@ export interface ApproveTokenArgs {
   amount: bigint;
 }
 
+// INCO DISABLED: All interfaces and classes related to inco encryption
+/*
 export interface IncoEncryptContext {
   roomId?: Hex;
   slot?: number;
@@ -110,6 +112,7 @@ export interface IncoHttpProviderConfig {
   encryptPath?: string;
   decryptPath?: string;
 }
+*/
 
 export interface ProcessAllCardsFromValuesArgs {
   roomId: Hex;
@@ -135,7 +138,8 @@ export class BaseChainServiceError extends Error {
   }
 }
 
-const env = (key: string, fallback = ""): string => process.env[key] || fallback;
+const env = (key: string, fallback = ""): string =>
+  process.env[key] || fallback;
 
 export function getBaseRuntimeConfig(): BaseRuntimeConfig {
   return {
@@ -155,7 +159,11 @@ export function isBaseConfigured(): boolean {
 function normalizeHex(value: string, label: string): Hex {
   const v = value.startsWith("0x") ? value : `0x${value}`;
   if (!/^0x[0-9a-fA-F]+$/.test(v)) {
-    throw new BaseChainServiceError("INVALID_HEX", `${label} must be a hex string`, { value });
+    throw new BaseChainServiceError(
+      "INVALID_HEX",
+      `${label} must be a hex string`,
+      { value },
+    );
   }
   return v as Hex;
 }
@@ -174,10 +182,19 @@ function normalizePrivateKey(input?: string): Hex | undefined {
 
 function loadPokerGameAbi(): any[] {
   const candidates = [
-    path.resolve(process.cwd(), "Poker/contracts/out/PokerGame.sol/PokerGame.json"),
-    path.resolve(process.cwd(), "../Poker/contracts/out/PokerGame.sol/PokerGame.json"),
+    path.resolve(
+      process.cwd(),
+      "Poker/contracts/out/PokerGame.sol/PokerGame.json",
+    ),
+    path.resolve(
+      process.cwd(),
+      "../Poker/contracts/out/PokerGame.sol/PokerGame.json",
+    ),
     path.resolve(process.cwd(), "contracts/out/PokerGame.sol/PokerGame.json"),
-    path.resolve(__dirname, "../../../../Poker/contracts/out/PokerGame.sol/PokerGame.json"),
+    path.resolve(
+      __dirname,
+      "../../../../Poker/contracts/out/PokerGame.sol/PokerGame.json",
+    ),
   ];
 
   for (const file of candidates) {
@@ -200,14 +217,20 @@ const erc20Abi = [
 
 function normalizeCardValue(value: number | bigint): bigint {
   const n = typeof value === "bigint" ? value : BigInt(value);
-  if (n < 0n || n > ((1n << 256n) - 1n)) {
-    throw new BaseChainServiceError("INVALID_CARD_VALUE", "Card value out of uint256 range", {
-      value: String(value),
-    });
+  if (n < 0n || n > (1n << 256n) - 1n) {
+    throw new BaseChainServiceError(
+      "INVALID_CARD_VALUE",
+      "Card value out of uint256 range",
+      {
+        value: String(value),
+      },
+    );
   }
   return n;
 }
 
+// INCO DISABLED: parseHexFromResponse helper function
+/*
 function parseHexFromResponse(raw: unknown): Hex {
   const candidate = (raw as any)?.ciphertext ?? (raw as any)?.cipher ?? (raw as any)?.result;
   if (typeof candidate !== "string") {
@@ -219,7 +242,10 @@ function parseHexFromResponse(raw: unknown): Hex {
   }
   return normalizeHex(candidate, "ciphertext");
 }
+*/
 
+// INCO DISABLED: parseBigIntFromResponse helper function
+/*
 function parseBigIntFromResponse(raw: unknown): bigint {
   const candidate =
     (raw as any)?.value ??
@@ -236,7 +262,10 @@ function parseBigIntFromResponse(raw: unknown): bigint {
     );
   }
 }
+*/
 
+// INCO DISABLED: HttpIncoProvider class
+/*
 class HttpIncoProvider implements IncoEncryptProvider {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
@@ -307,7 +336,10 @@ class HttpIncoProvider implements IncoEncryptProvider {
     return out;
   }
 }
+*/
 
+// INCO DISABLED: incoProvider singleton and helper functions
+/*
 let incoProvider: IncoEncryptProvider | null = null;
 
 function buildIncoProviderFromEnv(): IncoEncryptProvider | null {
@@ -341,6 +373,7 @@ export function setIncoProvider(provider: IncoEncryptProvider): void {
 export function createHttpIncoProvider(config: IncoHttpProviderConfig): IncoEncryptProvider {
   return new HttpIncoProvider(config);
 }
+*/
 
 export class BasePokerOnchainAdapter {
   readonly config: BaseRuntimeConfig;
@@ -357,10 +390,16 @@ export class BasePokerOnchainAdapter {
     this.config = config;
 
     if (!config.rpcUrl) {
-      throw new BaseChainServiceError("MISSING_RPC_URL", "Missing BASE_RPC_URL or BASE_SEPOLIA_RPC_URL");
+      throw new BaseChainServiceError(
+        "MISSING_RPC_URL",
+        "Missing BASE_RPC_URL or BASE_SEPOLIA_RPC_URL",
+      );
     }
     if (!config.pokerGameAddress || !isAddress(config.pokerGameAddress)) {
-      throw new BaseChainServiceError("MISSING_GAME_ADDRESS", "Missing or invalid PokerGame address");
+      throw new BaseChainServiceError(
+        "MISSING_GAME_ADDRESS",
+        "Missing or invalid PokerGame address",
+      );
     }
 
     this.pokerGameAddress = getAddress(config.pokerGameAddress) as Address;
@@ -371,12 +410,17 @@ export class BasePokerOnchainAdapter {
 
     this.provider = new JsonRpcProvider(config.rpcUrl, config.chainId);
 
+    // Backend signer is now optional - on-chain transactions should be performed from frontend
     const pk = normalizePrivateKey(config.backendPrivateKey);
     this.signer = pk ? new Wallet(pk, this.provider) : undefined;
 
     this.pokerAbi = loadPokerGameAbi();
     this.pokerInterface = new Interface(this.pokerAbi);
-    this.pokerRead = new Contract(this.pokerGameAddress, this.pokerAbi, this.provider);
+    this.pokerRead = new Contract(
+      this.pokerGameAddress,
+      this.pokerAbi,
+      this.provider,
+    );
     this.pokerWrite = this.signer
       ? new Contract(this.pokerGameAddress, this.pokerAbi, this.signer)
       : undefined;
@@ -386,7 +430,7 @@ export class BasePokerOnchainAdapter {
     if (!this.signer || !this.pokerWrite) {
       throw new BaseChainServiceError(
         "MISSING_SIGNER",
-        "Missing backend signer. Set BASE_PRIVATE_KEY or PRIVATE_KEY",
+        "Backend signer not configured. On-chain transactions should be performed from frontend.",
       );
     }
     return this.signer;
@@ -395,25 +439,38 @@ export class BasePokerOnchainAdapter {
   private async waitTx(tx: any): Promise<BaseWriteResult> {
     const receipt = await tx.wait();
     if (!receipt || receipt.status !== 1) {
-      throw new BaseChainServiceError("TX_REVERTED", `Transaction reverted: ${tx.hash}`, {
-        hash: tx.hash,
-        receipt,
-      });
+      throw new BaseChainServiceError(
+        "TX_REVERTED",
+        `Transaction reverted: ${tx.hash}`,
+        {
+          hash: tx.hash,
+          receipt,
+        },
+      );
     }
 
     return {
       txHash: tx.hash as Hex,
-      blockNumber: receipt.blockNumber ? BigInt(receipt.blockNumber) : undefined,
+      blockNumber: receipt.blockNumber
+        ? BigInt(receipt.blockNumber)
+        : undefined,
       gasUsed: receipt.gasUsed ? BigInt(receipt.gasUsed.toString()) : undefined,
       receipt,
     };
   }
 
-  private async write(functionName: string, args: unknown[], value?: bigint): Promise<BaseWriteResult> {
+  private async write(
+    functionName: string,
+    args: unknown[],
+    value?: bigint,
+  ): Promise<BaseWriteResult> {
     this.requireSigner();
     try {
       const overrides = value !== undefined ? { value } : {};
-      const tx = await (this.pokerWrite as any)[functionName](...args, overrides);
+      const tx = await (this.pokerWrite as any)[functionName](
+        ...args,
+        overrides,
+      );
       return this.waitTx(tx);
     } catch (error: any) {
       throw new BaseChainServiceError(
@@ -436,7 +493,11 @@ export class BasePokerOnchainAdapter {
     let roomId: Hex | undefined;
     const receipt: any = tx.receipt;
     for (const log of receipt.logs || []) {
-      if (!log?.topics || String(log.address).toLowerCase() !== this.pokerGameAddress.toLowerCase()) {
+      if (
+        !log?.topics ||
+        String(log.address).toLowerCase() !==
+          this.pokerGameAddress.toLowerCase()
+      ) {
         continue;
       }
       try {
@@ -461,7 +522,9 @@ export class BasePokerOnchainAdapter {
     return this.write("startGame", [args.roomId]);
   }
 
-  async processCardsBatch(args: ProcessCardsBatchArgs): Promise<BaseWriteResult> {
+  async processCardsBatch(
+    args: ProcessCardsBatchArgs,
+  ): Promise<BaseWriteResult> {
     return this.write(
       "processCardsBatch",
       [args.roomId, args.batchIndex, args.card0, args.card1],
@@ -471,16 +534,28 @@ export class BasePokerOnchainAdapter {
 
   async processAllCards(args: ProcessAllCardsArgs): Promise<BaseWriteResult> {
     if (args.cards.length !== 15) {
-      throw new BaseChainServiceError("INVALID_CARDS_LENGTH", "processAllCards requires exactly 15 ciphertexts");
+      throw new BaseChainServiceError(
+        "INVALID_CARDS_LENGTH",
+        "processAllCards requires exactly 15 ciphertexts",
+      );
     }
-    return this.write("processAllCards", [args.roomId, args.cards], args.feeWei);
+    return this.write(
+      "processAllCards",
+      [args.roomId, args.cards],
+      args.feeWei,
+    );
   }
 
+  // INCO DISABLED: encryptCardValue method
+  /*
   async encryptCardValue(value: number | bigint, context?: IncoEncryptContext): Promise<Hex> {
     const provider = getIncoProvider();
     return provider.encryptU256(normalizeCardValue(value), context);
   }
+  */
 
+  // INCO DISABLED: encryptCardValues method
+  /*
   async encryptCardValues(
     values: Array<number | bigint>,
     context?: IncoEncryptContext,
@@ -509,7 +584,10 @@ export class BasePokerOnchainAdapter {
     }
     return out;
   }
+  */
 
+  // INCO DISABLED: processAllCardsFromValues method
+  /*
   async processAllCardsFromValues(args: ProcessAllCardsFromValuesArgs): Promise<BaseWriteResult> {
     const cards = await this.encryptCardValues(args.values, { roomId: args.roomId });
     return this.processAllCards({
@@ -518,7 +596,10 @@ export class BasePokerOnchainAdapter {
       feeWei: args.feeWei,
     });
   }
+  */
 
+  // INCO DISABLED: processCardsBatchFromValues method
+  /*
   async processCardsBatchFromValues(
     args: ProcessCardsBatchFromValuesArgs,
   ): Promise<BaseWriteResult> {
@@ -543,7 +624,10 @@ export class BasePokerOnchainAdapter {
       feeWei: args.feeWei,
     });
   }
+  */
 
+  // INCO DISABLED: decryptHandle method
+  /*
   async decryptHandle(handle: string, requester: Address): Promise<bigint> {
     const provider = getIncoProvider();
     if (!provider.decryptHandle) {
@@ -554,7 +638,10 @@ export class BasePokerOnchainAdapter {
     }
     return provider.decryptHandle(handle, requester);
   }
+  */
 
+  // INCO DISABLED: decryptHandles method
+  /*
   async decryptHandles(handles: string[], requester: Address): Promise<bigint[]> {
     const provider = getIncoProvider();
     if (provider.decryptHandles) {
@@ -573,8 +660,11 @@ export class BasePokerOnchainAdapter {
     }
     return out;
   }
+  */
 
-  async allowPlayersHoleCards(args: AllowPlayersHoleCardsArgs): Promise<BaseWriteResult> {
+  async allowPlayersHoleCards(
+    args: AllowPlayersHoleCardsArgs,
+  ): Promise<BaseWriteResult> {
     return this.write("allowPlayersHoleCards", [args.roomId, args.maxSeats]);
   }
 
@@ -582,8 +672,13 @@ export class BasePokerOnchainAdapter {
     return this.write("revealCommunity", [args.roomId]);
   }
 
-  async allowHoleCardsAndCommunity(args: AllowPlayersHoleCardsArgs): Promise<BaseWriteResult> {
-    return this.write("allowHoleCardsAndCommunity", [args.roomId, args.maxSeats]);
+  async allowHoleCardsAndCommunity(
+    args: AllowPlayersHoleCardsArgs,
+  ): Promise<BaseWriteResult> {
+    return this.write("allowHoleCardsAndCommunity", [
+      args.roomId,
+      args.maxSeats,
+    ]);
   }
 
   async settleGame(args: SettleGameArgs): Promise<BaseWriteResult> {
@@ -596,7 +691,11 @@ export class BasePokerOnchainAdapter {
 
   async setBackend(address: Address): Promise<BaseWriteResult> {
     if (!isAddress(address)) {
-      throw new BaseChainServiceError("INVALID_ADDRESS", "Invalid backend address", { address });
+      throw new BaseChainServiceError(
+        "INVALID_ADDRESS",
+        "Invalid backend address",
+        { address },
+      );
     }
     return this.write("setBackend", [address]);
   }
@@ -621,7 +720,9 @@ export class BasePokerOnchainAdapter {
     return this.pokerRead.getSeat(roomId, seatIndex);
   }
 
-  async getEstimatedProcessCardsFee(roomId: Hex): Promise<{ ops: bigint; fee: bigint }> {
+  async getEstimatedProcessCardsFee(
+    roomId: Hex,
+  ): Promise<{ ops: bigint; fee: bigint }> {
     const [ops, fee] = await this.pokerRead.estimateProcessCardsFee(roomId);
     return { ops: BigInt(ops.toString()), fee: BigInt(fee.toString()) };
   }
@@ -661,12 +762,17 @@ export class BasePokerOnchainAdapter {
     return BigInt(value.toString());
   }
 
-  async ensureTokenAllowance(requiredAmount: bigint): Promise<BaseWriteResult | null> {
+  async ensureTokenAllowance(
+    requiredAmount: bigint,
+  ): Promise<BaseWriteResult | null> {
     const signer = this.requireSigner();
     const owner = (await signer.getAddress()) as Address;
     const current = await this.getTokenAllowance(owner, this.pokerGameAddress);
     if (current >= requiredAmount) return null;
-    return this.approveToken({ spender: this.pokerGameAddress, amount: requiredAmount });
+    return this.approveToken({
+      spender: this.pokerGameAddress,
+      amount: requiredAmount,
+    });
   }
 }
 
@@ -678,26 +784,38 @@ export function getBaseOnchainAdapter(): BasePokerOnchainAdapter {
 }
 
 // Backward-compatible function exports for upcoming route wiring.
-export async function createRoomOnBase(args: CreateRoomArgs): Promise<BaseTxResult> {
+export async function createRoomOnBase(
+  args: CreateRoomArgs,
+): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().createRoom(args);
 }
 
-export async function joinRoomOnBase(args: JoinRoomArgs): Promise<BaseTxResult> {
+export async function joinRoomOnBase(
+  args: JoinRoomArgs,
+): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().joinRoom(args);
 }
 
-export async function startGameOnBase(args: StartGameArgs): Promise<BaseTxResult> {
+export async function startGameOnBase(
+  args: StartGameArgs,
+): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().startGame(args);
 }
 
-export async function processAllCardsOnBase(args: ProcessAllCardsArgs): Promise<BaseTxResult> {
+export async function processAllCardsOnBase(
+  args: ProcessAllCardsArgs,
+): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().processAllCards(args);
 }
 
-export async function processCardsBatchOnBase(args: ProcessCardsBatchArgs): Promise<BaseTxResult> {
+export async function processCardsBatchOnBase(
+  args: ProcessCardsBatchArgs,
+): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().processCardsBatch(args);
 }
 
+// INCO DISABLED: Export functions that use inco encryption
+/*
 export async function processAllCardsFromValuesOnBase(
   args: ProcessAllCardsFromValuesArgs,
 ): Promise<BaseTxResult> {
@@ -709,6 +827,7 @@ export async function processCardsBatchFromValuesOnBase(
 ): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().processCardsBatchFromValues(args);
 }
+*/
 
 export async function allowPlayersHoleCardsOnBase(
   args: AllowPlayersHoleCardsArgs,
@@ -716,7 +835,9 @@ export async function allowPlayersHoleCardsOnBase(
   return getBaseOnchainAdapter().allowPlayersHoleCards(args);
 }
 
-export async function revealCommunityOnBase(args: RevealCommunityArgs): Promise<BaseTxResult> {
+export async function revealCommunityOnBase(
+  args: RevealCommunityArgs,
+): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().revealCommunity(args);
 }
 
@@ -726,11 +847,15 @@ export async function allowHoleCardsAndCommunityOnBase(
   return getBaseOnchainAdapter().allowHoleCardsAndCommunity(args);
 }
 
-export async function settleGameOnBase(args: SettleGameArgs): Promise<BaseTxResult> {
+export async function settleGameOnBase(
+  args: SettleGameArgs,
+): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().settleGame(args);
 }
 
-export async function closeRoomOnBase(args: CloseRoomArgs): Promise<BaseTxResult> {
+export async function closeRoomOnBase(
+  args: CloseRoomArgs,
+): Promise<BaseTxResult> {
   return getBaseOnchainAdapter().closeRoom(args);
 }
 
@@ -750,6 +875,8 @@ export async function getPlayerRoomsOnBase(player: Address) {
   return getBaseOnchainAdapter().getPlayerRooms(player);
 }
 
+// INCO DISABLED: Inco encryption export functions
+/*
 export async function encryptCardValueOnBase(
   value: number | bigint,
   context?: IncoEncryptContext,
@@ -774,6 +901,7 @@ export async function decryptHandlesOnBase(
 ): Promise<bigint[]> {
   return getBaseOnchainAdapter().decryptHandles(handles, requester);
 }
+*/
 
 export async function healthCheckBaseAdapter() {
   const adapter = getBaseOnchainAdapter();
@@ -787,8 +915,11 @@ export async function healthCheckBaseAdapter() {
     latestBlock,
     pokerGameAddress: adapter.pokerGameAddress,
     hasSigner: Boolean(adapter.signer),
-    signerAddress: adapter.signer ? await adapter.signer.getAddress() : undefined,
-    hasIncoProvider: Boolean(incoProvider || env("INCO_HTTP_BASE_URL")),
+    signerAddress: adapter.signer
+      ? await adapter.signer.getAddress()
+      : undefined,
+    // INCO DISABLED: hasIncoProvider check
+    hasIncoProvider: false, // Boolean(incoProvider || env("INCO_HTTP_BASE_URL")),
   };
 }
 
