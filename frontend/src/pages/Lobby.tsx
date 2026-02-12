@@ -1,8 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useGameStore } from "../stores/gameStore";
+import { useAccount } from "wagmi";
 import { ArrowLeft, Users, Play, Loader2, Crown } from "lucide-react";
 import { Navbar } from "../components/layout/Navbar";
+import { useEVMPoker } from "../hooks/useEVMPoker";
 
 export function Lobby() {
   const { gameId } = useParams<{ gameId: string }>();
@@ -14,10 +16,21 @@ export function Lobby() {
     connect,
     joinGame,
     leaveGame,
-    startGame,
+    startGame: socketStartGame,
     error,
   } = useGameStore();
+  const { address } = useAccount();
+  const {
+    startGame: startGameOnChain,
+    isPending,
+    isConfirming,
+    isSuccess,
+    lastAction,
+  } = useEVMPoker();
 
+  const [isStarting, setIsStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [waitingForTx, setWaitingForTx] = useState(false);
 
   useEffect(() => {
     if (!playerId) {
@@ -32,15 +45,25 @@ export function Lobby() {
 
   useEffect(() => {
     if (isConnected && gameId && !gameState) {
-      joinGame(gameId);
+      joinGame(gameId, address);
     }
-  }, [isConnected, gameId, gameState, joinGame]);
+  }, [isConnected, gameId, gameState, joinGame, address]);
 
   useEffect(() => {
     if (gameState?.status === "playing") {
       navigate(`/game/${gameId}`);
     }
   }, [gameState?.status, gameId, navigate]);
+
+  // Watch for transaction confirmation
+  useEffect(() => {
+    if (waitingForTx && isSuccess && lastAction === "startGame" && gameId) {
+      console.log("On-chain startGame confirmed, emitting socket event");
+      socketStartGame(gameId);
+      setWaitingForTx(false);
+      setIsStarting(false);
+    }
+  }, [waitingForTx, isSuccess, lastAction, gameId, socketStartGame]);
 
   const handleLeave = () => {
     if (gameId) {
@@ -50,12 +73,24 @@ export function Lobby() {
   };
 
   const handleStart = async () => {
-    if (!gameId) return;
+    if (!gameId || !gameState?.roomId) return;
 
     try {
-      startGame(gameId);
+      setIsStarting(true);
+      setStartError(null);
+
+      // Call on-chain startGame function
+      console.log("Calling on-chain startGame for room:", gameState.roomId);
+      await startGameOnChain(gameState.roomId);
+
+      // Set flag to wait for transaction confirmation
+      setWaitingForTx(true);
+      console.log("Waiting for transaction confirmation...");
     } catch (err: any) {
       console.error("Failed to start game:", err);
+      setStartError(err.message || "Failed to start game");
+      setIsStarting(false);
+      setWaitingForTx(false);
     }
   };
 
@@ -120,7 +155,8 @@ export function Lobby() {
                     Blinds:
                   </span>
                   <span className="text-yellow-400 font-bold font-mono">
-                    ${gameState.settings.smallBlind}/${gameState.settings.bigBlind}
+                    ${gameState.settings.smallBlind}/$
+                    {gameState.settings.bigBlind}
                   </span>
                 </div>
                 <div className="bg-black/40 border border-yellow-500/10 px-4 py-3 rounded-xl flex items-center gap-2">
@@ -138,6 +174,28 @@ export function Lobby() {
               <div className="bg-red-900/20 border border-red-500/50 rounded-xl p-3 flex items-center gap-2 shrink-0">
                 <div className="w-1.5 h-1.5 rounded-full bg-red-500"></div>
                 <p className="text-red-300 font-medium text-sm">{error}</p>
+              </div>
+            )}
+
+            {startError && (
+              <div className="bg-red-900/20 border border-red-500/50 rounded-xl p-3 flex items-center gap-2 shrink-0">
+                <div className="w-1.5 h-1.5 rounded-full bg-red-500"></div>
+                <p className="text-red-300 font-medium text-sm">{startError}</p>
+                <button
+                  onClick={() => setStartError(null)}
+                  className="ml-auto text-red-300 hover:text-red-200 text-xs underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {isStarting && (
+              <div className="bg-yellow-900/20 border border-yellow-500/50 rounded-xl p-3 flex items-center gap-2 shrink-0">
+                <Loader2 className="w-4 h-4 text-yellow-500 animate-spin" />
+                <p className="text-yellow-300 font-medium text-sm">
+                  Starting game...
+                </p>
               </div>
             )}
 
@@ -212,7 +270,10 @@ export function Lobby() {
 
               {[
                 ...Array(
-                  Math.max(0, gameState.settings.maxPlayers - gameState.players.length),
+                  Math.max(
+                    0,
+                    gameState.settings.maxPlayers - gameState.players.length,
+                  ),
                 ),
               ].map((_, i) => (
                 <div
@@ -234,11 +295,20 @@ export function Lobby() {
             {isHost ? (
               <button
                 onClick={handleStart}
-                disabled={!canStart}
+                disabled={!canStart || isStarting}
                 className="px-8 py-3 bg-gradient-to-r from-yellow-600 to-yellow-400 hover:from-yellow-500 hover:to-yellow-300 disabled:from-yellow-600 disabled:to-yellow-400 disabled:opacity-50 disabled:cursor-not-allowed text-black font-black text-sm tracking-widest rounded-full transition-all transform hover:scale-105 active:scale-95 shadow-[0_0_30px_rgba(234,179,8,0.4)] flex items-center justify-center gap-2 uppercase"
               >
-                <Play className="w-5 h-5" />
-                {canStart ? "Start Game" : "Waiting for more players..."}
+                {isStarting ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    Starting...
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-5 h-5" />
+                    {canStart ? "Start Game" : "Waiting for more players..."}
+                  </>
+                )}
               </button>
             ) : (
               <button

@@ -1,16 +1,40 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useGameStore } from "../stores/gameStore";
-import { api } from "../services/api";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { useEVMPoker } from "../hooks/useEVMPoker";
+import { useAccount, usePublicClient } from "wagmi";
+import { ArrowLeft, Loader2, Wallet } from "lucide-react";
 import type { GameSettings } from "../../../shared/types";
 import { Navbar } from "../components/layout/Navbar";
+import { formatUnits, decodeEventLog } from "viem";
+import { api } from "../services/api";
+import { POKER_GAME_ABI } from "../contracts/abis";
 
 export function CreateGame() {
   const navigate = useNavigate();
+  const { address, isConnected } = useAccount();
+  const publicClient = usePublicClient();
   const { playerId, playerName, connect, joinGame } = useGameStore();
-  const [loading, setLoading] = useState(false);
+  const {
+    createRoom,
+    approveTokens,
+    buyTokens,
+    isPending,
+    isConfirming,
+    isSuccess,
+    lastAction,
+    txHash,
+    tokenAllowance,
+    tokenBalance,
+    refetchAllowance,
+    refetchTokenBalance,
+    writeError,
+  } = useEVMPoker();
+
   const [error, setError] = useState("");
+  const [needsApproval, setNeedsApproval] = useState(false);
+  const [creatingBackend, setCreatingBackend] = useState(false);
+  const [hasInsufficientBalance, setHasInsufficientBalance] = useState(false);
 
   const [gameName, setGameName] = useState(`${playerName}'s Game`);
   const [settings, setSettings] = useState<GameSettings>({
@@ -21,33 +45,206 @@ export function CreateGame() {
     turnTimeSeconds: 30,
   });
 
+  // Check if approval is needed and if user has enough balance
+  useEffect(() => {
+    if (
+      tokenAllowance !== undefined &&
+      tokenBalance !== undefined &&
+      settings.startingChips
+    ) {
+      const requiredAmount = BigInt(settings.startingChips) * BigInt(10 ** 18);
+      setNeedsApproval((tokenAllowance as bigint) < requiredAmount);
+      setHasInsufficientBalance((tokenBalance as bigint) < requiredAmount);
+    }
+  }, [tokenAllowance, tokenBalance, settings.startingChips]);
+
+  // Refetch token balance after successful purchase
+  useEffect(() => {
+    if (isSuccess && lastAction === "buyTokens") {
+      const timer = setTimeout(() => {
+        refetchTokenBalance();
+        refetchAllowance();
+      }, 1000);
+      return () => clearTimeout(timer);
+    }
+  }, [isSuccess, lastAction, refetchTokenBalance, refetchAllowance]);
+
+  // Refetch allowance after successful approval
+  useEffect(() => {
+    if (isSuccess && lastAction === "approveTokens") {
+      // Give the blockchain a moment to update, then refetch
+      const timer = setTimeout(() => {
+        refetchAllowance();
+      }, 1000);
+      return () => clearTimeout(timer);
+    }
+  }, [isSuccess, lastAction, refetchAllowance]);
+
+  // Handle successful transaction - get roomId and create backend game
+  useEffect(() => {
+    const handleRoomCreated = async () => {
+      if (!isSuccess || lastAction !== "createRoom" || !txHash || !publicClient)
+        return;
+      if (creatingBackend) return;
+
+      setCreatingBackend(true);
+      try {
+        // Get transaction receipt to extract roomId from event
+        const receipt = await publicClient.getTransactionReceipt({
+          hash: txHash,
+        });
+
+        let roomId: string | null = null;
+        for (const log of receipt.logs) {
+          try {
+            const decoded = decodeEventLog({
+              abi: POKER_GAME_ABI,
+              data: log.data,
+              topics: (log as any).topics,
+            });
+            if (decoded.eventName === "RoomCreated") {
+              roomId = (decoded.args as any).roomId;
+              break;
+            }
+          } catch {
+            continue;
+          }
+        }
+
+        if (roomId) {
+          // Create backend game state
+          await api.createGame({
+            hostId: playerId!,
+            hostName: playerName!,
+            name: gameName,
+            settings,
+            chain: "base",
+            roomId, // Pass the contract roomId
+            hostWalletAddress: address, // Pass the wallet address
+          });
+
+          connect();
+          setTimeout(() => {
+            joinGame(roomId, address); // Pass wallet address when joining
+            navigate(`/lobby/${roomId}`);
+          }, 100);
+        } else {
+          setError("Failed to get room ID from transaction");
+          setCreatingBackend(false);
+        }
+      } catch (err: any) {
+        console.error("Failed to create backend game:", err);
+        setError(err?.message || "Failed to sync with backend");
+        setCreatingBackend(false);
+      }
+    };
+
+    handleRoomCreated();
+  }, [
+    isSuccess,
+    lastAction,
+    txHash,
+    publicClient,
+    creatingBackend,
+    playerId,
+    playerName,
+    gameName,
+    settings,
+    connect,
+    joinGame,
+    navigate,
+  ]);
+
+  // Handle errors
+  useEffect(() => {
+    if (writeError) {
+      setError(writeError.message || "Transaction failed");
+    }
+  }, [writeError]);
+
+  const handleBuyTokens = async () => {
+    if (!isConnected) {
+      setError("Please connect your wallet first");
+      return;
+    }
+
+    setError("");
+    try {
+      // Calculate how much ETH is needed for the required tokens
+      // Conversion: 1 ETH = 1 billion PKT, so we need chips/1e9 ETH
+      const tokensNeeded = settings.startingChips;
+      const ethNeeded = tokensNeeded / 1_000_000_000; // TOKENS_PER_WEI = 10^9
+
+      await buyTokens(ethNeeded.toString());
+      // Refetch happens automatically after isSuccess in useEffect
+    } catch (err: any) {
+      console.error("Buy tokens failed:", err);
+      setError(err?.message || "Failed to buy tokens");
+    }
+  };
+
+  const handleApprove = async () => {
+    if (!isConnected) {
+      setError("Please connect your wallet first");
+      return;
+    }
+
+    if (hasInsufficientBalance) {
+      setError(
+        `Insufficient POKER token balance. You need ${settings.startingChips} POKER tokens. Buy tokens first!`,
+      );
+      return;
+    }
+
+    setError("");
+    try {
+      await approveTokens(settings.startingChips.toString());
+      // Refetch happens automatically after isSuccess in useEffect
+    } catch (err: any) {
+      console.error("Approval failed:", err);
+      setError(err?.message || "Failed to approve tokens");
+    }
+  };
+
   const handleCreate = async () => {
     if (!playerId || !playerName) {
       navigate("/");
       return;
     }
 
-    setLoading(true);
+    if (!isConnected) {
+      setError("Please connect your wallet first");
+      return;
+    }
+
+    if (hasInsufficientBalance) {
+      setError(
+        `Insufficient POKER token balance. You need ${settings.startingChips} POKER tokens. Buy tokens first!`,
+      );
+      return;
+    }
+
+    if (needsApproval) {
+      setError("Please approve tokens first before creating a room");
+      return;
+    }
+
     setError("");
+    setCreatingBackend(false);
 
     try {
-      const result = await api.createGame({
-        hostId: playerId,
-        hostName: playerName,
-        name: gameName,
-        settings,
-        chain: "base",
+      // Step 1: Create room on-chain (transfers tokens, emits RoomCreated event)
+      await createRoom({
+        buyInMin: settings.startingChips.toString(),
+        buyInMax: settings.startingChips.toString(),
+        smallBlind: settings.smallBlind.toString(),
+        maxPlayers: settings.maxPlayers,
+        creatorBuyIn: settings.startingChips.toString(),
       });
-
-      connect();
-      setTimeout(() => {
-        joinGame(result.gameId);
-        navigate(`/lobby/${result.gameId}`);
-      }, 100);
+      // Step 2: Backend sync happens in useEffect when isSuccess === true
     } catch (err: any) {
-      console.error("Failed to create game:", err);
-      setError(err?.message || "Failed to create game. Please try again.");
-      setLoading(false);
+      console.error("Failed to create room:", err);
+      setError(err?.message || "Failed to create room. Please try again.");
     }
   };
 
@@ -225,6 +422,57 @@ export function CreateGame() {
               </div>
             </div>
 
+            {!isConnected && (
+              <div className="p-3 bg-yellow-900/20 border border-yellow-500/50 rounded-xl flex items-center gap-3">
+                <Wallet className="w-4 h-4 text-yellow-500" />
+                <p className="text-yellow-400 text-xs font-medium">
+                  Please connect your wallet to create a table
+                </p>
+              </div>
+            )}
+
+            {isConnected && tokenBalance !== undefined && (
+              <div
+                className={`p-3 rounded-xl ${
+                  hasInsufficientBalance
+                    ? "bg-red-900/20 border border-red-500/30"
+                    : "bg-blue-900/20 border border-blue-500/30"
+                }`}
+              >
+                <p
+                  className={`text-xs font-medium ${
+                    hasInsufficientBalance ? "text-red-400" : "text-blue-400"
+                  }`}
+                >
+                  Token Balance: {formatUnits(tokenBalance as bigint, 18)} POKER
+                  {hasInsufficientBalance && (
+                    <span className="block mt-1 text-red-300">
+                      ⚠️ You need {settings.startingChips} POKER tokens to
+                      create this room
+                    </span>
+                  )}
+                </p>
+              </div>
+            )}
+
+            {isSuccess && lastAction === "buyTokens" && (
+              <div className="p-3 bg-green-900/20 border border-green-500/50 rounded-xl flex items-center gap-3">
+                <div className="w-1.5 h-1.5 rounded-full bg-green-500"></div>
+                <p className="text-green-400 text-xs font-medium">
+                  ✓ Tokens purchased! Now approve them to create the room.
+                </p>
+              </div>
+            )}
+
+            {isSuccess && lastAction === "approveTokens" && (
+              <div className="p-3 bg-green-900/20 border border-green-500/50 rounded-xl flex items-center gap-3">
+                <div className="w-1.5 h-1.5 rounded-full bg-green-500"></div>
+                <p className="text-green-400 text-xs font-medium">
+                  ✓ Tokens approved! You can now create the room.
+                </p>
+              </div>
+            )}
+
             {error && (
               <div className="p-3 bg-red-900/20 border border-red-500/50 rounded-xl flex items-center gap-3">
                 <div className="w-1.5 h-1.5 rounded-full bg-red-500"></div>
@@ -232,20 +480,73 @@ export function CreateGame() {
               </div>
             )}
 
-            <button
-              onClick={handleCreate}
-              disabled={loading || !gameName.trim()}
-              className="w-full py-4 bg-gradient-to-r from-yellow-600 to-yellow-400 hover:from-yellow-500 hover:to-yellow-300 disabled:from-gray-800 disabled:to-gray-700 disabled:cursor-not-allowed text-black font-black text-base uppercase tracking-widest rounded-xl transition-all transform hover:translate-y-[-2px] active:translate-y-[0px] shadow-[0_4px_20px_rgba(234,179,8,0.3)] disabled:shadow-none flex items-center justify-center gap-3 mt-2"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Creating...
-                </>
-              ) : (
-                "Create Table"
-              )}
-            </button>
+            {isSuccess && lastAction === "createRoom" && (
+              <div className="p-3 bg-green-900/20 border border-green-500/50 rounded-xl flex items-center gap-3">
+                <div className="w-1.5 h-1.5 rounded-full bg-green-500"></div>
+                <p className="text-green-400 text-xs font-medium">
+                  Room created successfully! Redirecting...
+                </p>
+              </div>
+            )}
+
+            {hasInsufficientBalance && isConnected ? (
+              <button
+                onClick={handleBuyTokens}
+                disabled={isPending || isConfirming}
+                className="w-full py-4 bg-gradient-to-r from-green-600 to-green-400 hover:from-green-500 hover:to-green-300 disabled:from-gray-800 disabled:to-gray-700 disabled:cursor-not-allowed text-white font-black text-base uppercase tracking-widest rounded-xl transition-all transform hover:translate-y-[-2px] active:translate-y-[0px] shadow-[0_4px_20px_rgba(34,197,94,0.3)] disabled:shadow-none flex items-center justify-center gap-3 mt-2"
+              >
+                {isPending || isConfirming ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {isConfirming
+                      ? "Confirming Purchase..."
+                      : "Buying Tokens..."}
+                  </>
+                ) : (
+                  `Buy ${settings.startingChips} POKER Tokens`
+                )}
+              </button>
+            ) : needsApproval && isConnected ? (
+              <button
+                onClick={handleApprove}
+                disabled={isPending || isConfirming || hasInsufficientBalance}
+                className="w-full py-4 bg-gradient-to-r from-blue-600 to-blue-400 hover:from-blue-500 hover:to-blue-300 disabled:from-gray-800 disabled:to-gray-700 disabled:cursor-not-allowed text-white font-black text-base uppercase tracking-widest rounded-xl transition-all transform hover:translate-y-[-2px] active:translate-y-[0px] shadow-[0_4px_20px_rgba(59,130,246,0.3)] disabled:shadow-none flex items-center justify-center gap-3 mt-2"
+              >
+                {isPending || isConfirming ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {isConfirming ? "Confirming Approval..." : "Approving..."}
+                  </>
+                ) : hasInsufficientBalance ? (
+                  "Insufficient Balance - Buy Tokens First"
+                ) : (
+                  "Approve Tokens First"
+                )}
+              </button>
+            ) : (
+              <button
+                onClick={handleCreate}
+                disabled={
+                  !isConnected ||
+                  isPending ||
+                  isConfirming ||
+                  !gameName.trim() ||
+                  hasInsufficientBalance
+                }
+                className="w-full py-4 bg-gradient-to-r from-yellow-600 to-yellow-400 hover:from-yellow-500 hover:to-yellow-300 disabled:from-gray-800 disabled:to-gray-700 disabled:cursor-not-allowed text-black font-black text-base uppercase tracking-widest rounded-xl transition-all transform hover:translate-y-[-2px] active:translate-y-[0px] shadow-[0_4px_20px_rgba(234,179,8,0.3)] disabled:shadow-none flex items-center justify-center gap-3 mt-2"
+              >
+                {isPending || isConfirming ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {isConfirming ? "Confirming..." : "Creating..."}
+                  </>
+                ) : hasInsufficientBalance ? (
+                  "Insufficient Balance - Buy Tokens First"
+                ) : (
+                  "Create Table"
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>

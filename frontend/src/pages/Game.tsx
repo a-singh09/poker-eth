@@ -1,10 +1,12 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useGameStore } from "../stores/gameStore";
+import { useAccount } from "wagmi";
 import { PokerTable } from "../components/game/PokerTable";
 import { PlayingCard } from "../components/game/PlayingCard";
 import { Loader2, Trophy } from "lucide-react";
 import { Navbar } from "../components/layout/Navbar";
+import { useEVMPoker } from "../hooks/useEVMPoker";
 
 export function Game() {
   const { gameId } = useParams<{ gameId: string }>();
@@ -25,7 +27,12 @@ export function Game() {
     performAction,
     clearError,
     clearWinners,
+    settleGameOnChain,
+    closeRoomOnChain,
   } = useGameStore();
+  const { address } = useAccount();
+  const { settleGame, closeRoom } = useEVMPoker();
+  const [isProcessing, setIsProcessing] = useState(false);
 
   useEffect(() => {
     if (!playerId) {
@@ -40,9 +47,9 @@ export function Game() {
 
   useEffect(() => {
     if (isConnected && gameId && !gameState) {
-      joinGame(gameId);
+      joinGame(gameId, address);
     }
-  }, [isConnected, gameId, gameState, joinGame]);
+  }, [isConnected, gameId, gameState, joinGame, address]);
 
   useEffect(() => {
     if (gameState?.status === "waiting") {
@@ -51,9 +58,61 @@ export function Game() {
   }, [gameState?.status, gameId, navigate]);
 
   const handleFinishHand = async () => {
-    clearWinners();
-    navigate("/");
+    // Call on-chain settle if winner exists and game is not finished
+    if (
+      winners &&
+      winners.length > 0 &&
+      gameState?.status !== "finished" &&
+      gameState?.roomId
+    ) {
+      const winner = winners[0];
+      const winnerPlayer = gameState.players.find(
+        (p) => p.id === winner.playerId,
+      );
+
+      if (winnerPlayer && winnerPlayer.seatIndex !== undefined) {
+        try {
+          setIsProcessing(true);
+          console.log(
+            "[Game] Settling game on-chain for winner:",
+            winnerPlayer.name,
+          );
+          await settleGameOnChain(
+            winnerPlayer.seatIndex,
+            async (roomId: string, winnerSeat: number) => {
+              await settleGame(roomId, winnerSeat);
+            },
+          );
+          console.log("[Game] Game settled on-chain successfully");
+        } catch (error) {
+          console.error("[Game] Failed to settle game:", error);
+        } finally {
+          setIsProcessing(false);
+        }
+      }
+    } else {
+      // No on-chain settlement needed, just clear winners
+      clearWinners();
+    }
   };
+
+  // Handle game over - close room on-chain
+  useEffect(() => {
+    if (gameState?.status === "finished" && gameState?.roomId) {
+      const handleGameOver = async () => {
+        try {
+          console.log("[Game] Game finished, closing room on-chain");
+          await closeRoomOnChain(async (roomId: string) => {
+            await closeRoom(roomId);
+          });
+          console.log("[Game] Room closed on-chain successfully");
+        } catch (error) {
+          console.error("[Game] Failed to close room:", error);
+        }
+      };
+      handleGameOver();
+    }
+  }, [gameState?.status, gameState?.roomId, closeRoomOnChain, closeRoom]);
 
   if (!gameState || gameState.status === "waiting") {
     return (
@@ -92,7 +151,9 @@ export function Game() {
                       <p className="text-white font-semibold text-lg">
                         {player?.name || "Unknown"} wins ${winner.amount}
                       </p>
-                      <p className="text-yellow-400 text-sm">{winner.handRank}</p>
+                      <p className="text-yellow-400 text-sm">
+                        {winner.handRank}
+                      </p>
                       {showdownInfo && showdownInfo.cards.length > 0 && (
                         <div className="flex justify-center gap-2 mt-3">
                           {showdownInfo.cards.map((card, j) => (
@@ -120,10 +181,12 @@ export function Game() {
               <div className="flex gap-3">
                 <button
                   onClick={handleFinishHand}
-                  disabled={isSettlingGame}
+                  disabled={isSettlingGame || isProcessing}
                   className="flex-1 px-6 py-3 bg-green-600 hover:bg-green-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white font-semibold rounded-lg transition-colors"
                 >
-                  {isSettlingGame ? "Finalizing..." : "Finish Hand"}
+                  {isSettlingGame || isProcessing
+                    ? "Finalizing..."
+                    : "Finish Hand"}
                 </button>
               </div>
             </div>
@@ -173,7 +236,9 @@ export function Game() {
             currentTurnPlayerId={currentTurnPlayerId}
             gameAddress={gameState.gameAddress}
             tableAddress={gameState.roomId}
-            gameId={gameState.onchainGameId ? BigInt(gameState.onchainGameId) : 0n}
+            gameId={
+              gameState.onchainGameId ? BigInt(gameState.onchainGameId) : 0n
+            }
             validActions={validActions}
             timeRemaining={timeRemaining}
             onAction={(action) => performAction(gameId!, action)}

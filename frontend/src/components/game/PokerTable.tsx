@@ -5,8 +5,6 @@ import { PlayerSeat } from "./PlayerSeat";
 import { PlayingCard } from "./PlayingCard";
 import { ActionPanel } from "./ActionPanel";
 import { CoinAnimation } from "./CoinAnimation";
-import { useCardDecryption } from "../../hooks/useCardDecryption";
-import { useGameStore } from "../../stores/gameStore";
 import clsx from "clsx";
 
 interface PokerTableProps {
@@ -41,23 +39,10 @@ export function PokerTable({
   gameState,
   currentPlayerId,
   currentTurnPlayerId,
-  tableAddress,
-  gameAddress,
-  gameId,
   validActions,
   timeRemaining,
   onAction,
 }: PokerTableProps) {
-  const { communityCards, isDecrypting, error, decryptMyCardsOnly, myCards } =
-    useCardDecryption();
-  const {
-    cardsProcessed,
-    communityReady,
-    handRevealReady,
-    requestInitialHands,
-    requestRevealCommunity,
-    submitHoleCards,
-  } = useGameStore();
   const [coinAnimations, setCoinAnimations] = useState<CoinAnimationState[]>(
     [],
   );
@@ -74,40 +59,8 @@ export function PokerTable({
   const currentPlayer = gameState.players.find((p) => p.id === currentPlayerId);
   const isMyTurn = currentTurnPlayerId === currentPlayerId;
 
-  // Use decrypted community cards if available, otherwise use gameState.communityCards
-  const displayCommunityCards =
-    communityCards.length > 0 ? communityCards : gameState.communityCards;
-
-  const shouldShowRevealButton =
-    cardsProcessed && !communityReady && displayCommunityCards.length === 0;
-
-  const currentPlayerSeatAddress =
-    currentPlayer?.playerSeatAddress ||
-    (currentPlayerId
-      ? localStorage.getItem(
-          `playerSeat_${window.location.pathname.split("/").pop()}_${currentPlayerId}`,
-        )
-      : null);
-
-  const handleRequestHands = () => {
-    requestInitialHands(gameState.id);
-  };
-
-  const handleDecryptMyHand = async () => {
-    if (!currentPlayerSeatAddress) return;
-    if (!gameAddress) return;
-    const cards = await decryptMyCardsOnly(
-      currentPlayerSeatAddress,
-      gameAddress,
-    );
-    if (cards.length > 0) {
-      submitHoleCards(gameState.id, cards);
-    }
-  };
-
-  const handleRevealCommunity = async () => {
-    requestRevealCommunity(gameState.id);
-  };
+  // Cards are automatically dealt and revealed by backend
+  const displayCommunityCards = gameState.communityCards;
 
   const removeCoinAnimation = useCallback((id: string) => {
     setCoinAnimations((prev) => prev.filter((anim) => anim.id !== id));
@@ -201,165 +154,90 @@ export function PokerTable({
             ></div>
           </div>
 
-          {/* Table Surface - Fills the wrapper, has the rotation */}
-          <div className="w-full h-full transform-style-3d rotate-x-[20deg] transition-transform duration-500 z-10">
-            <img
-              src="/table.png"
-              alt="Poker Table"
-              className="absolute inset-0 w-full h-full object-contain drop-shadow-[0_20px_50px_rgba(0,0,0,0.5)]"
-            />
-            {/* Center content */}
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              {/* Community cards */}
-              <div className="flex gap-2 mb-4">
-                {displayCommunityCards.map((card, i) => (
-                  <PlayingCard key={i} card={card} size="lg" />
-                ))}
-                {Array.from({
-                  length: 5 - displayCommunityCards.length,
-                }).map((_, i) => (
-                  <div
-                    key={`empty-${i}`}
-                    className="w-20 h-28 rounded-lg border-2 border-dashed border-green-600/50"
-                  />
-                ))}
-              </div>
+          {/* The Poker Table */}
+          <div className="relative w-full h-full">
+            <div className="absolute inset-0 rounded-full bg-gradient-to-br from-amber-950 to-amber-900/90 shadow-2xl ring-[12px] ring-amber-950 ring-inset"></div>
+            <div className="absolute inset-[5%] rounded-full bg-gradient-to-br from-green-900 to-green-700 shadow-inner-lg"></div>
+            <div className="absolute inset-[8%] rounded-full border-[3px] border-yellow-600/30"></div>
 
-              {/* Error message */}
-              {error && <p className="text-red-400 text-xs mb-2">{error}</p>}
-
-              {/* Pot */}
-              <div ref={potRef} className="bg-black/30 px-6 py-2 rounded-full">
-                <span className="text-yellow-400 font-bold text-xl">
-                  Pot: ${gameState.pot.toLocaleString()}
-                </span>
-              </div>
-            </div>
-            {/* Player seats */}
+            {/* Player Seats */}
             {sortedPlayers.map((player, index) => (
               <div
                 key={player.id}
-                className={`absolute ${seatPositions[index] || seatPositions[0]}`}
+                className={clsx("absolute", seatPositions[index])}
+                id={`player-seat-${player.id}`}
               >
                 <PlayerSeat
                   player={player}
                   isCurrentPlayer={player.id === currentPlayerId}
-                  isCurrentTurn={player.id === currentTurnPlayerId}
-                  isDealer={
-                    gameState.players[gameState.dealerIndex]?.id === player.id
+                  isActive={player.id === currentTurnPlayerId}
+                  timeRemaining={
+                    player.id === currentTurnPlayerId ? timeRemaining : undefined
                   }
-                  isSmallBlind={
-                    gameState.players[gameState.smallBlindIndex]?.id ===
-                    player.id
-                  }
-                  isBigBlind={
-                    gameState.players[gameState.bigBlindIndex]?.id === player.id
-                  }
-                  showCards={isShowdown}
-                  playerSeatAddress={player.playerSeatAddress}
-                  tableAddress={tableAddress}
-                  gameAddress={gameAddress}
-                  gameId={gameId}
-                  timeRemaining={timeRemaining}
-                  turnTime={gameState.settings.turnTimeSeconds}
+                  position={index}
+                  isShowdown={isShowdown}
                 />
               </div>
             ))}
-          </div>
 
-          {/* Coin Animations */}
-          {coinAnimations.map((anim) => (
-            <CoinAnimation
-              key={anim.id}
-              id={anim.id}
-              startX={anim.startX}
-              startY={anim.startY}
-              endX={anim.endX}
-              endY={anim.endY}
-              onComplete={removeCoinAnimation}
-            />
-          ))}
-        </div>
-
-        {/* Card Request Buttons - Below Table */}
-        <div className="absolute bottom-32 left-1/2 -translate-x-1/2 flex gap-3 z-40">
-          {shouldShowRevealButton && (
-            <button
-              onClick={handleRevealCommunity}
-              disabled={isDecrypting}
-              className={clsx(
-                "px-8 py-3.5 font-bold text-base rounded-full transition-all shadow-2xl border-2",
-                "transform hover:scale-105 active:scale-95 backdrop-blur-sm",
-                isDecrypting
-                  ? "bg-gradient-to-r from-gray-700 to-gray-800 text-gray-400 cursor-not-allowed border-gray-600/50"
-                  : "bg-gradient-to-r from-purple-600 via-purple-500 to-purple-600 hover:from-purple-500 hover:via-purple-400 hover:to-purple-500 text-white border-purple-400/50",
-              )}
+            {/* Pot Display - Center of Table */}
+            <div
+              ref={potRef}
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20"
             >
-              {isDecrypting ? "Decrypting..." : "🃏 Reveal Community Cards"}
-            </button>
-          )}
+              <div className="bg-gradient-to-b from-amber-900/90 to-amber-950/90 backdrop-blur-sm px-8 py-4 rounded-2xl border-[3px] border-yellow-600/50 shadow-2xl">
+                <p className="text-yellow-100/60 text-sm font-semibold uppercase tracking-wider mb-1 text-center">
+                  Pot
+                </p>
+                <p className="text-yellow-400 text-4xl font-black tracking-tight text-center drop-shadow-lg">
+                  ${gameState.pot.toLocaleString()}
+                </p>
+              </div>
+            </div>
 
-          {cardsProcessed && !handRevealReady && (
-            <button
-              onClick={handleRequestHands}
-              className="px-8 py-3.5 font-bold text-base rounded-full transition-all shadow-2xl border-2 bg-gradient-to-r from-blue-600 via-blue-500 to-blue-600 hover:from-blue-500 hover:via-blue-400 hover:to-blue-500 text-white border-blue-400/50 transform hover:scale-105 active:scale-95 backdrop-blur-sm"
-            >
-              🎴 Request Initial Hands
-            </button>
-          )}
+            {/* Community Cards - Just below pot */}
+            <div className="absolute top-[58%] left-1/2 -translate-x-1/2 flex gap-2 z-10">
+              {displayCommunityCards.map((card, index) => (
+                <div
+                  key={index}
+                  className="animate-[slideIn_0.3s_ease-out] opacity-0"
+                  style={{
+                    animationDelay: `${index * 100}ms`,
+                    animationFillMode: "forwards",
+                  }}
+                >
+                  <PlayingCard card={card} size="md" />
+                </div>
+              ))}
+            </div>
 
-          {cardsProcessed && handRevealReady && myCards.length === 0 && (
-            <button
-              onClick={handleDecryptMyHand}
-              disabled={isDecrypting}
-              className={clsx(
-                "px-8 py-3.5 font-bold text-base rounded-full transition-all shadow-2xl border-2",
-                "transform hover:scale-105 active:scale-95 backdrop-blur-sm",
-                isDecrypting
-                  ? "bg-gradient-to-r from-gray-700 to-gray-800 text-gray-400 cursor-not-allowed border-gray-600/50"
-                  : "bg-gradient-to-r from-green-600 via-green-500 to-green-600 hover:from-green-500 hover:via-green-400 hover:to-green-500 text-white border-green-400/50",
-              )}
-            >
-              {isDecrypting ? "Decrypting..." : "🔓 Decrypt My Hand"}
-            </button>
-          )}
-        </div>
-
-        {/* Action panel - positioned at bottom right corner */}
-        {isMyTurn && currentPlayer && !currentPlayer.folded && (
-          <div className="absolute bottom-6 right-6 z-30">
-            <ActionPanel
-              validActions={validActions}
-              currentBet={gameState.currentBet}
-              playerBet={currentPlayer.bet}
-              playerChips={currentPlayer.chips}
-              minRaise={gameState.minRaise}
-              onAction={onAction}
-              timeRemaining={timeRemaining}
-            />
-          </div>
-        )}
-
-        {/* Waiting message - bottom right */}
-        {!isMyTurn && (
-          <div className="absolute bottom-6 right-6 text-gray-400 z-50">
-            {currentTurnPlayerId ? (
-              <p className="bg-black/70 px-4 py-2 rounded-lg backdrop-blur-sm text-sm">
-                Waiting for{" "}
-                <span className="text-white font-semibold">
-                  {
-                    gameState.players.find((p) => p.id === currentTurnPlayerId)
-                      ?.name
-                  }
-                </span>
-              </p>
-            ) : (
-              <p className="bg-black/70 px-4 py-2 rounded-lg backdrop-blur-sm text-sm">
-                Waiting...
-              </p>
+            {/* Action Panel - Positioned relative to table */}
+            {isMyTurn && (
+              <div className="absolute bottom-[15%] left-1/2 -translate-x-1/2 z-30">
+                <ActionPanel
+                  validActions={validActions}
+                  currentBet={gameState.currentBet}
+                  pot={gameState.pot}
+                  playerChips={currentPlayer?.chips || 0}
+                  playerBet={currentPlayer?.bet || 0}
+                  onAction={onAction}
+                />
+              </div>
             )}
           </div>
-        )}
+        </div>
+
+        {/* Coin Animations */}
+        {coinAnimations.map((anim) => (
+          <CoinAnimation
+            key={anim.id}
+            startX={anim.startX}
+            startY={anim.startY}
+            endX={anim.endX}
+            endY={anim.endY}
+            onComplete={() => removeCoinAnimation(anim.id)}
+          />
+        ))}
       </div>
     </div>
   );

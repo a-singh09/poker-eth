@@ -1,5 +1,6 @@
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Wallet } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import { WalletButton } from "../WalletButton";
 
 interface NavbarProps {
   showBackButton?: boolean;
@@ -29,6 +30,7 @@ export function Navbar({
           </div>
 
           <div className="flex items-center gap-4">
+            <WalletButton />
             {showBackButton && (
               <button
                 onClick={() => navigate(backTo)}
